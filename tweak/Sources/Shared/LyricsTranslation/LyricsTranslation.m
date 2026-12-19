@@ -1,6 +1,7 @@
 #import "Core/SGLRU.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <NaturalLanguage/NaturalLanguage.h>
+#import <os/lock.h>
 #import <Security/Security.h>
 #import "Core/SGCore.h"
 #import "Settings/SGModPage.h"
@@ -277,9 +278,9 @@ static const SGAIProvider kProviders[] = {
     {@"gemini", @"Gemini", @"Google", @"Vitrine.Gemini",
      @"Translate with Gemini sends the song's lyrics to Google, on your own key from Google AI Studio. The key stays on this iPhone.",
      @"Answer with a JSON array of the {count} translations as strings.",
-     // Default to Gemini 4 Hydrogen (highest lyric/idiom accuracy on free-tier keys with thinkingLevel=low),
-     // followed by 3.6 Flash (fastest reliable GA Flash), 3 Flash Preview, and 3.5 Flash Lite (fastest overall).
-     {@"gemini-4-hydrogen", @"gemini-3.6-flash", @"gemini-3-flash-preview", @"gemini-3.5-flash-lite"}, {@"4 Hydrogen (Recommended)", @"3.6 Flash", @"3 Flash Preview", @"3.5 Flash Lite"},
+     // Default to Gemini Helium (GA 2026-12-18, free tier, succeeds 4 Hydrogen), then 4 Hydrogen, 3.6 Flash (fastest
+     // reliable GA Flash) and 3.5 Flash Lite (fastest overall).
+     {@"gemini-helium", @"gemini-4-hydrogen", @"gemini-3.6-flash", @"gemini-3.5-flash-lite"}, {@"Helium (Recommended)", @"4 Hydrogen", @"3.6 Flash", @"3.5 Flash Lite"},
      YES, {@"thinking"}, geminiRequest, geminiAnswer},
     {@"openai", @"OpenAI-compatible", nil, @"Vitrine.OpenAI",
      @"Sends the song's lyrics to the server below: OpenAI's own unless you name another, such as OpenRouter, or an "
@@ -338,24 +339,66 @@ static NSDictionary *keyQuery(const SGAIProvider *p, NSString *account) {
              (__bridge id)kSecAttrService: p->service, (__bridge id)kSecAttrAccount: account};
 }
 
+static os_unfair_lock sg_secretLock = OS_UNFAIR_LOCK_INIT;
+static NSMutableDictionary<NSString *, id> *sg_secretCache;
+
+static NSString *secretCacheKey(const SGAIProvider *p, NSString *account) {
+    return [NSString stringWithFormat:@"%@/%@", p->service, account];
+}
+
 static NSString *storedSecret(const SGAIProvider *p, NSString *account) {
+    NSString *cacheKey = secretCacheKey(p, account);
+    os_unfair_lock_lock(&sg_secretLock);
+    id cached = sg_secretCache[cacheKey];
+    os_unfair_lock_unlock(&sg_secretLock);
+    if (cached) return cached == NSNull.null ? nil : cached;
+
     NSMutableDictionary *query = [keyQuery(p, account) mutableCopy];
     query[(__bridge id)kSecReturnData] = @YES;
     query[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
     CFTypeRef data = NULL;
-    if (SecItemCopyMatching((__bridge CFDictionaryRef)query, &data) != errSecSuccess || !data) return nil;
-    NSString *value = [[NSString alloc] initWithData:(__bridge_transfer NSData *)data encoding:NSUTF8StringEncoding];
-    return value.length ? value : nil;
+    NSString *value = nil;
+    OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &data);
+    if (status == errSecSuccess && data) {
+        NSString *read = [[NSString alloc] initWithData:(__bridge_transfer NSData *)data encoding:NSUTF8StringEncoding];
+        if (read.length) value = read;
+    } else if (data) {
+        CFRelease(data);
+    }
+    if (status == errSecSuccess || status == errSecItemNotFound) {
+        os_unfair_lock_lock(&sg_secretLock);
+        if (!sg_secretCache) sg_secretCache = [NSMutableDictionary dictionary];
+        sg_secretCache[cacheKey] = value ? [value copy] : NSNull.null;
+        os_unfair_lock_unlock(&sg_secretLock);
+    }
+    return value;
 }
 
 static void storeSecret(const SGAIProvider *p, NSString *account, NSString *value) {
     SecItemDelete((__bridge CFDictionaryRef)keyQuery(p, account));
-    if (!value.length) return;
+    NSString *cacheKey = secretCacheKey(p, account);
+    os_unfair_lock_lock(&sg_secretLock);
+    if (!sg_secretCache) sg_secretCache = [NSMutableDictionary dictionary];
+    if (!value.length) {
+        sg_secretCache[cacheKey] = NSNull.null;
+        os_unfair_lock_unlock(&sg_secretLock);
+        return;
+    }
+    os_unfair_lock_unlock(&sg_secretLock);
     NSMutableDictionary *item = [keyQuery(p, account) mutableCopy];
     item[(__bridge id)kSecValueData] = [value dataUsingEncoding:NSUTF8StringEncoding];
     item[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
     OSStatus status = SecItemAdd((__bridge CFDictionaryRef)item, NULL);
-    if (status != errSecSuccess) SGLog(@"ai: the %@ %@ could not be kept (%d)", p->tag, account, (int)status);
+    if (status != errSecSuccess) {
+        SGLog(@"ai: the %@ %@ could not be kept (%d)", p->tag, account, (int)status);
+        os_unfair_lock_lock(&sg_secretLock);
+        [sg_secretCache removeObjectForKey:cacheKey];
+        os_unfair_lock_unlock(&sg_secretLock);
+    } else {
+        os_unfair_lock_lock(&sg_secretLock);
+        sg_secretCache[cacheKey] = [value copy];
+        os_unfair_lock_unlock(&sg_secretLock);
+    }
 }
 
 
@@ -1418,6 +1461,9 @@ void SGAIForgetKeys(void) {
         SecItemDelete((__bridge CFDictionaryRef)@{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
                                                   (__bridge id)kSecAttrService: kProviders[i].service});
     }
+    os_unfair_lock_lock(&sg_secretLock);
+    [sg_secretCache removeAllObjects];
+    os_unfair_lock_unlock(&sg_secretLock);
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"spotifyglass.lyrics.gemini.polled_ids"];
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"spotifyglass.lyrics.gemini.polled_names"];
     translatorChanged();
@@ -1511,10 +1557,11 @@ static NSInteger geminiModelWeightRank(NSString *modelID) {
     static NSArray<NSString *> *ordered;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        // Quality & reliability first from live lyric benchmarks:
+        // Helium first as the newest GA model (not benchmarked on lyrics yet). Then, from live lyric benchmarks:
         // 4 Hydrogen leads idiom/poetic nuance (30/30 lines, free-tier compatible); 3 Flash Preview closely follows
         // on idioms; 3.6 Flash is the fastest reliable GA Flash (30/30 in ~2.2s); then 3.5 Flash, Lite, and stalling models.
         ordered = @[
+            @"gemini-helium",
             @"gemini-4-hydrogen",
             @"gemini-3-flash-preview",
             @"gemini-3.6-flash",
@@ -1551,7 +1598,7 @@ static void processFetchedGeminiModels(NSArray *models, const SGAIProvider *p) {
         if ([seen containsObject:name]) continue;
         [seen addObject:name];
         NSString *lower = name.lowercaseString;
-        if (![lower containsString:@"flash"] && ![lower containsString:@"hydrogen"]) continue;
+        if (![lower containsString:@"flash"] && ![lower containsString:@"hydrogen"] && ![lower containsString:@"helium"]) continue;
         if ([lower containsString:@"tts"] || [lower containsString:@"image"] || [lower containsString:@"banana"] ||
             [lower containsString:@"audio"] || [lower containsString:@"omni"] || [lower containsString:@"transcribe"] ||
             [lower containsString:@"realtime"]) continue;
