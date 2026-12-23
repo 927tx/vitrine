@@ -14,8 +14,9 @@
     copy.timing = _timing;
     copy.backing = _backing;
     copy.pronunciation = _pronunciation;
-    copy.translation = _translation;
+    copy.translation = self.translation;
     copy.translationMade = _translationMade;
+    copy.givenText = _givenText;
     return copy;
 }
 @end
@@ -55,12 +56,18 @@ NSInteger SGKaraokeLeadLine(NSArray<SGKaraokeLine *> *lines, NSInteger ms) {
     return last;
 }
 
+BOOL SGKaraokeInBreak(NSArray<SGKaraokeLine *> *lines, NSInteger index, NSInteger ms) {
+    NSInteger sungEnd = SGKaraokeSungEnd(lines[(NSUInteger)index]);
+    if (ms <= sungEnd + SGKaraokeBreakMs) return NO;
+    // The whole gap, not what is left of it: measured from `ms`, the line came back for the last SGKaraokeBreakMs.
+    return index + 1 == (NSInteger)lines.count || lines[(NSUInteger)index + 1].start - sungEnd > 2 * SGKaraokeBreakMs;
+}
+
 NSInteger SGKaraokeMsToChange(NSArray<SGKaraokeLine *> *lines, NSInteger position, NSInteger wordsOf) {
     NSInteger next = NSIntegerMax;
     for (SGKaraokeLine *line in lines) {
         NSInteger sungEnd = SGKaraokeSungEnd(line);
-        NSInteger ats[] = {line.start, line.start - SGKaraokeBreakMs, sungEnd, line.end + SGKaraokeBreakMs + 1,
-                           sungEnd + SGKaraokeBreakMs + 1};
+        NSInteger ats[] = {line.start, sungEnd, sungEnd + SGKaraokeBreakMs + 1};
         for (size_t i = 0; i < sizeof ats / sizeof *ats; i++) {
             if (ats[i] > position && ats[i] < next) next = ats[i];
         }
@@ -96,6 +103,7 @@ static id lineInPlist(SGKaraokeLine *line) {
     if (line.pronunciation) plist[@"p"] = lineInPlist(line.pronunciation);
     if (line.translation) plist[@"tr"] = line.translation;
     if (line.translationMade) plist[@"tm"] = @YES;
+    if (line.givenText) plist[@"g"] = line.givenText;
     return plist;
 }
 
@@ -132,6 +140,7 @@ static SGKaraokeLine *lineFromPlist(id plist, int depth) {
     line.pronunciation = lineFromPlist(plist[@"p"], depth + 1);
     if ([plist[@"tr"] isKindOfClass:NSString.class]) line.translation = plist[@"tr"];
     line.translationMade = numberIn(plist[@"tm"]).boolValue;
+    if ([plist[@"g"] isKindOfClass:NSString.class]) line.givenText = plist[@"g"];
     return line;
 }
 
@@ -219,7 +228,7 @@ SGKaraokeLine *SGKaraokePieceLine(NSArray<SGKaraokePiece *> *pieces, NSInteger s
 // Thai, Lao, Burmese and Khmer, which leave no space between words either, but whose syllables are a
 // letter with marks around it: they are split where the system's dictionary finds a word, not a
 // character at a time.
-static BOOL dictionaryScript(NSString *text) {
+static NSCharacterSet *dictionaryScripts(void) {
     static NSCharacterSet *set;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -227,6 +236,22 @@ static BOOL dictionaryScript(NSString *text) {
         [building addCharactersInRange:NSMakeRange(0x0E00, 0x100)];   // Thai and Lao
         [building addCharactersInRange:NSMakeRange(0x1000, 0xA0)];    // Myanmar
         [building addCharactersInRange:NSMakeRange(0x1780, 0x80)];    // Khmer
+        set = [building copy];
+    });
+    return set;
+}
+
+static BOOL dictionaryScript(NSString *text) {
+    return [text rangeOfCharacterFromSet:dictionaryScripts()].location != NSNotFound;
+}
+
+BOOL SGKaraokeWrapsBetweenPieces(NSString *text) {
+    static NSCharacterSet *set;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableCharacterSet *building = [unspacedScript() mutableCopy];
+        [building removeCharactersInRange:NSMakeRange(0xAC00, 0x2BA4)];   // Korean spaces its words
+        [building formUnionWithCharacterSet:dictionaryScripts()];
         set = [building copy];
     });
     return [text rangeOfCharacterFromSet:set].location != NSNotFound;
@@ -411,4 +436,48 @@ BOOL SGKaraokeHasTranslations(NSArray<SGKaraokeLine *> *lines) {
         if (line.translation.length) return YES;
     }
     return NO;
+}
+
+NSArray<SGKaraokeLine *> *SGKaraokeLinesTakingWords(NSArray<SGKaraokeLine *> *lines, NSArray<SGKaraokeLine *> *from, NSArray<SGKaraokeLine *> *to) {
+    // A copy of a line shares its words, so they tell which line it was copied from.
+    NSMapTable<NSArray<SGKaraokeWord *> *, SGKaraokeLine *> *taking = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsObjectPointerPersonality | NSPointerFunctionsStrongMemory
+                                                                                            valueOptions:NSPointerFunctionsStrongMemory];
+    void (^note)(SGKaraokeLine *, SGKaraokeLine *) = ^(SGKaraokeLine *was, SGKaraokeLine *is) {
+        if (was.words && is.words && was.words != is.words) [taking setObject:is forKey:was.words];
+    };
+    for (NSUInteger i = 0; i < MIN(from.count, to.count); i++) {
+        note(from[i], to[i]);
+        note(from[i].backing, to[i].backing);
+    }
+    NSMutableArray<SGKaraokeLine *> *taken = nil;
+    for (NSUInteger i = 0; i < lines.count; i++) {
+        SGKaraokeLine *own = [taking objectForKey:lines[i].words];
+        SGKaraokeLine *backing = lines[i].backing ? [taking objectForKey:lines[i].backing.words] : nil;
+        if (!own && !backing) continue;
+        if (!taken) taken = [lines mutableCopy];
+        SGKaraokeLine *copy = [lines[i] copy];
+        if (own) {
+            copy.words = own.words;
+            copy.givenText = own.givenText;
+        }
+        if (backing) {
+            copy.backing = [copy.backing copy];
+            copy.backing.words = backing.words;
+        }
+        taken[i] = copy;
+    }
+    return taken;
+}
+
+BOOL SGKaraokeOnlyWordsDiffer(NSArray<SGKaraokeLine *> *a, NSArray<SGKaraokeLine *> *b) {
+    if (a.count != b.count || SGKaraokeLinesTiming(a) != SGKaraokeLinesTiming(b)) return NO;
+    BOOL (^differ)(SGKaraokeLine *, SGKaraokeLine *) = ^BOOL(SGKaraokeLine *x, SGKaraokeLine *y) {
+        return x.words != y.words && ![SGKaraokeLineText(x) isEqualToString:SGKaraokeLineText(y)];
+    };
+    BOOL found = NO;
+    for (NSUInteger i = 0; i < a.count; i++) {
+        if (a[i].start != b[i].start) return NO;
+        found = found || differ(a[i], b[i]) || differ(a[i].backing, b[i].backing);
+    }
+    return found;
 }

@@ -31,6 +31,8 @@ static const double kWaveLead = 0.08, kWaveSpan = 0.3;
 // A line lit whole: how long its words take to come up to full white, and to float up together.
 static const NSTimeInterval kWholeFade = 0.35;
 static const double kWholeRiseMs = 900;
+// The chip behind a word that rhymes: how strong its color is, how far it reaches past the word, and its corners.
+static const CGFloat kChipAlpha = 0.22, kChipReach = 4, kChipCorner = 7;
 static NSString *const kBlurPath = @"filters.gaussianBlur.inputRadius";
 // The dots' size and the room between them, as shares of the font, which is Apple Music's proportion.
 static const CGFloat kDotShare = 0.5, kDotGapShare = 0.27;
@@ -79,6 +81,14 @@ BOOL SGKaraokeReadsRightToLeft(NSString *text) {
 
 BOOL SGKaraokeAlignsRight(SGKaraokeLine *line) {
     return (line.align == SGKaraokeAlignTrailing) != SGKaraokeReadsRightToLeft(SGKaraokeLineText(line));
+}
+
+// A rhyme's color, light enough to read as the words' white does over any cover's colors.
+static UIColor *rhymeColor(NSInteger index) {
+    static const unsigned char rgb[SGLyricsRhymeColors][3] = {{125, 226, 255}, {255, 214, 102}, {255, 158, 196},
+                                                              {150, 240, 170}, {200, 176, 255}, {255, 178, 122}};
+    const unsigned char *c = rgb[index];
+    return [UIColor colorWithRed:c[0] / 255.0 green:c[1] / 255.0 blue:c[2] / 255.0 alpha:1];
 }
 
 static UILabel *wordLabel(NSString *text, UIFont *font, UIColor *color, CGRect frame, BOOL rightToLeft) {
@@ -140,7 +150,8 @@ static UIView *lettersOf(NSArray<NSString *> *letters, NSArray<NSNumber *> *xs, 
     return run;
 }
 
-- (instancetype)initWithWord:(SGKaraokeWord *)word font:(UIFont *)font rightToLeft:(BOOL)rightToLeft {
+// color: the word's when lit, white but for one that rhymes.
+- (instancetype)initWithWord:(SGKaraokeWord *)word font:(UIFont *)font color:(UIColor *)color rightToLeft:(BOOL)rightToLeft {
     CGSize size = [word.text sizeWithAttributes:@{NSFontAttributeName: font}];
     self = [super initWithFrame:CGRectMake(0, 0, ceil(size.width), ceil(font.lineHeight))];
     if (!self) return nil;
@@ -162,8 +173,8 @@ static UIView *lettersOf(NSArray<NSString *> *letters, NSArray<NSNumber *> *xs, 
     }
     if (letters.count > 1) {
         NSMutableArray<UILabel *> *dim = [NSMutableArray array], *lit = [NSMutableArray array];
-        [self addSubview:lettersOf(letters, xs, font, [UIColor colorWithWhite:1 alpha:kDimAlpha], self.bounds.size, dim)];
-        _lit = lettersOf(letters, xs, font, UIColor.whiteColor, self.bounds.size, lit);
+        [self addSubview:lettersOf(letters, xs, font, [color colorWithAlphaComponent:kDimAlpha], self.bounds.size, dim)];
+        _lit = lettersOf(letters, xs, font, color, self.bounds.size, lit);
         _dimLetters = dim;
         _litLetters = lit;
         _letterAt = calloc(letters.count, sizeof(CGFloat));
@@ -174,8 +185,8 @@ static UIView *lettersOf(NSArray<NSString *> *letters, NSArray<NSNumber *> *xs, 
         }
         _waveHeight = font.pointSize * kWaveShare;
     } else {
-        [self addSubview:wordLabel(word.text, font, [UIColor colorWithWhite:1 alpha:kDimAlpha], self.bounds, rightToLeft)];
-        _lit = wordLabel(word.text, font, UIColor.whiteColor, self.bounds, rightToLeft);
+        [self addSubview:wordLabel(word.text, font, [color colorWithAlphaComponent:kDimAlpha], self.bounds, rightToLeft)];
+        _lit = wordLabel(word.text, font, color, self.bounds, rightToLeft);
     }
     // Hidden until the line is sung: a masked layer is drawn offscreen every frame even when the
     // mask leaves nothing of it, and a song has hundreds of words waiting their turn.
@@ -389,20 +400,37 @@ static const CGFloat kPairTighten = 2, kPairGap = 4, kPartGap = 6;
 
 // A run of words set in rows as wide as the page: where each goes along its row, which row, and where
 // it sits along the sweep, the rows laid end to end. A joined word follows the one before it flush:
-// the scripts that do not space their words would otherwise read with a gap between every syllable.
+// the scripts that do not space their words would otherwise read with a gap between every syllable. A word
+// the source times by the syllable keeps its syllables on one row, unless it is wider than a row.
 typedef struct {
     CGFloat x, width, offset;
     NSUInteger row;
 } SGKaraokePlace;
 
+// Whether a piece runs on from the one before it with no row break allowed between them: the next syllable of a word.
+static BOOL runsOn(NSArray<SGKaraokeWord *> *words, NSUInteger i) {
+    return i > 0 && words[i].joined && !SGKaraokeWrapsBetweenPieces(words[i - 1].text) && !SGKaraokeWrapsBetweenPieces(words[i].text);
+}
+
+// Whether piece i, set at x, starts the next row: it does not fit, or it starts a word whose pieces fit together on a
+// row but not on what is left of this one. The pieces' widths are in `places`; the run ends before `end`.
+static BOOL wraps(NSArray<SGKaraokeWord *> *words, const SGKaraokePlace *places, NSUInteger i, NSUInteger end, CGFloat x, CGFloat width) {
+    CGFloat whole = places[i].width;
+    if (x + whole > width) return YES;
+    if (runsOn(words, i)) return NO;
+    for (NSUInteger k = i + 1; k < end && runsOn(words, k); k++) whole += places[k].width;
+    return whole <= width && x + whole > width;
+}
+
 static NSUInteger flow(NSArray<SGKaraokeWord *> *words, UIFont *font, CGFloat width, SGKaraokePlace *places) {
     NSDictionary *attributes = @{NSFontAttributeName: font};
     CGFloat space = ceil([@" " sizeWithAttributes:attributes].width), x = 0, offset = 0;
     NSUInteger row = 0;
+    for (NSUInteger i = 0; i < words.count; i++) places[i].width = ceil([words[i].text sizeWithAttributes:attributes].width);
     for (NSUInteger i = 0; i < words.count; i++) {
-        CGFloat wide = ceil([words[i].text sizeWithAttributes:attributes].width);
+        CGFloat wide = places[i].width;
         CGFloat lead = x > 0 && !words[i].joined ? space : 0;
-        if (x > 0 && x + lead + wide > width) {
+        if (x > 0 && wraps(words, places, i, words.count, x + lead, width)) {
             x = lead = 0;
             row++;
         }
@@ -523,7 +551,7 @@ static CGFloat layPair(NSArray<SGKaraokeWord *> *lead, UIFont *leadFont, NSArray
             reached = 0;
             for (NSUInteger k = from; k < until; k++) {
                 CGFloat wide = places[leads + k].width, lead = reached > 0 && !under[k].joined ? space : 0;
-                if (reached > 0 && reached + lead + wide > width) {
+                if (reached > 0 && wraps(under, places + leads, k, until, reached + lead, width)) {
                     subRow++;
                     reached = lead = 0;
                 }
@@ -780,13 +808,29 @@ static const CGFloat kTranslationLit = 0.6;
 // A sweep's word views, each put where the layout has it and told where it sits along the sweep.
 // start: NAN for words timed one by one, else when the run lights up whole.
 - (SGKaraokeSweep *)sweepOf:(NSArray<SGKaraokeWord *> *)words font:(UIFont *)font frames:(NSArray<NSValue *> *)frames
-                     offsets:(NSArray<NSNumber *> *)offsets wholeFrom:(double)start {
+                     offsets:(NSArray<NSNumber *> *)offsets rhymes:(NSMapTable<SGKaraokeWord *, NSNumber *> *)rhymes wholeFrom:(double)start {
     if (!words.count || frames.count != words.count) return nil;
     BOOL rightToLeft = SGKaraokeReadsRightToLeft([[words valueForKey:@"text"] componentsJoinedByString:@""]);
     NSMutableArray<SGKaraokeWordView *> *views = [NSMutableArray arrayWithCapacity:words.count];
+    CALayer *chip = nil;   // the one behind the word before
     for (NSUInteger i = 0; i < words.count; i++) {
-        SGKaraokeWordView *view = [[SGKaraokeWordView alloc] initWithWord:words[i] font:font rightToLeft:rightToLeft];
+        NSNumber *rhyme = [rhymes objectForKey:words[i]];
+        UIColor *color = rhyme ? rhymeColor(rhyme.integerValue) : UIColor.whiteColor;
+        SGKaraokeWordView *view = [[SGKaraokeWordView alloc] initWithWord:words[i] font:font color:color rightToLeft:rightToLeft];
         CGRect frame = frames[i].CGRectValue;
+        CGRect behind = CGRectInset(frame, -kChipReach, 0);
+        if (!rhyme) {
+            chip = nil;
+        } else if (chip && words[i].joined && CGRectGetMinY(chip.frame) == CGRectGetMinY(behind)) {
+            chip.frame = CGRectUnion(chip.frame, behind);   // the next syllable of the same word
+        } else {
+            chip = [CALayer layer];
+            chip.frame = behind;
+            chip.backgroundColor = [color colorWithAlphaComponent:kChipAlpha].CGColor;
+            chip.cornerRadius = kChipCorner;
+            chip.cornerCurve = kCACornerCurveContinuous;
+            [self.layer insertSublayer:chip atIndex:0];
+        }
         view.center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
         view.offset = offsets[i].doubleValue;
         [self addSubview:view];
@@ -820,9 +864,9 @@ static double wholeFrom(SGKaraokeLine *run, BOOL sweepsEstimates) {
     _right = layout.right;
     NSMutableArray<SGKaraokeSweep *> *sweeps = [NSMutableArray array];
     SGKaraokeSweep *sung = [self sweepOf:activeLine.words font:style.lyrics frames:layout.lyricFrames offsets:layout.lyricOffsets
-                                wholeFrom:wholeFrom(activeLine, sweepsEstimates)];
+                                   rhymes:style.rhymes wholeFrom:wholeFrom(activeLine, sweepsEstimates)];
     SGKaraokeSweep *spoken = style.romanisedReplace ? nil : [self sweepOf:line.pronunciation.words font:style.pronunciation frames:layout.spokenFrames
-                                    offsets:layout.spokenOffsets wholeFrom:wholeFrom(line.pronunciation, sweepsEstimates)];
+                                    offsets:layout.spokenOffsets rhymes:nil wholeFrom:wholeFrom(line.pronunciation, sweepsEstimates)];
     if (sung) [sweeps addObject:sung];
     if (spoken) [sweeps addObject:spoken];
     _sweeps = sweeps;

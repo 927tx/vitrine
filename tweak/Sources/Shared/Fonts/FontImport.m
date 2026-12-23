@@ -202,6 +202,10 @@ static NSString *chosenLabel(void) {
     return SGAppFontNames()[font];
 }
 
+static void fontWillChange(void) {
+    SGRestartWillChange(SGKeyAppFont, ^id { return chosenLabel(); });
+}
+
 typedef NS_ENUM(NSInteger, SGFontSection) { SGFontBuiltIn, SGFontMore, SGFontYours };
 
 @interface SGFontPage : SGPage
@@ -225,7 +229,7 @@ typedef NS_ENUM(NSInteger, SGFontSection) { SGFontBuiltIn, SGFontMore, SGFontYou
     NSString *own = self.styleCount == 1
         ? @"A font of your own is a .ttf or .otf file from Files. This one has a single style, so bold text comes out regular. Pick all the files of a family together to keep bold. "
         : @"A font of your own comes from Files: a .ttf or .otf file, or all the files of one family picked together, so bold and italic stay. ";
-    _footer = SGNote([own stringByAppendingString:@"Text Spotify draws itself may keep its own font. Changes apply after you restart Spotify."]);
+    _footer = SGNote([own stringByAppendingString:@"Text Spotify draws itself may keep its own font."]);
     self.tableView.tableFooterView = _footer;
 }
 
@@ -237,6 +241,11 @@ typedef NS_ENUM(NSInteger, SGFontSection) { SGFontBuiltIn, SGFontMore, SGFontYou
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
     SGFitNote(self.tableView, _footer, 8, 24);
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    SGInsetForBars(self.tableView);
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -314,6 +323,7 @@ typedef NS_ENUM(NSInteger, SGFontSection) { SGFontBuiltIn, SGFontMore, SGFontYou
 
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)path {
     [table deselectRowAtIndexPath:path animated:YES];
+    fontWillChange();
     if (path.section == SGFontBuiltIn) {
         SGSetInt(SGKeyAppFont, path.row);
     } else if (path.section == SGFontMore) {
@@ -323,7 +333,10 @@ typedef NS_ENUM(NSInteger, SGFontSection) { SGFontBuiltIn, SGFontMore, SGFontYou
         SGSetInt(SGKeyAppFont, SGAppFontCustom);
     } else {
         __weak SGFontPage *page = self;
-        pickFont(^{ [page refresh]; });
+        pickFont(^{
+            fontWillChange();   // again, for the bar to count the font just stored
+            [page refresh];
+        });
         return;
     }
     [table reloadData];
@@ -334,6 +347,7 @@ typedef NS_ENUM(NSInteger, SGFontSection) { SGFontBuiltIn, SGFontMore, SGFontYou
     if (path.section != SGFontYours || path.row != 0 || !self.importedName.length) return nil;
     UIContextualAction *delete = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:@"Delete"
         handler:^(UIContextualAction *action, UIView *view, void (^done)(BOOL)) {
+            fontWillChange();
             removeImported();
             [self refresh];
             done(YES);

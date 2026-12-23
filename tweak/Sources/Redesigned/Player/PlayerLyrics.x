@@ -30,7 +30,9 @@
 #import "Redesigned/Lyrics/SGRKaraokeView.h"
 #import "Redesigned/Lyrics/SGRSingButton.h"
 #import "Settings/SGPageStyle.h"
+#import "Redesigned/ContextMenu/ContextMenu.h"
 #import "Shared/Sing/Sing.h"
+#import "Shared/Lyrics/KaraokeLines.h"
 #import "Shared/Lyrics/Lyrics.h"
 #import "Shared/LocalFiles/LocalFiles.h"
 #import "Player.h"
@@ -117,6 +119,7 @@ static BOOL keepsLyricsOnMinimize(void) {
     _cover = [[UIImageView alloc] initWithFrame:CGRectZero];
     _cover.contentMode = UIViewContentModeScaleAspectFill;
     _cover.clipsToBounds = YES;
+    _cover.backgroundColor = SGRElevated(SGRNeutralField());   // seen only when there is no picture, instead of a hole
     _cover.layer.cornerCurve = kCACornerCurveContinuous;
     _cover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [_thumb addSubview:_cover];
@@ -208,6 +211,7 @@ typedef struct {
     CGRect cover;     // where Spotify draws the cover now, in the player
     CGRect thumb;     // where it goes
     CGRect stage;     // where the lines go
+    CGFloat anchor;   // where the sung line rests, in the player: the same with the lines alone and not
     CGFloat lift;     // how far the title row rises
     CGFloat shift;    // how far the title slides right to clear the thumbnail, 0 when it sits under it
 } SGRLyricsLayout;
@@ -240,7 +244,9 @@ static SGRLyricsLayout layoutIn(UIView *host) {
     l.lift = top - CGRectGetMinY(row);
     l.shift = title ? kThumbSide + kThumbGap : 0;
     CGFloat lines = MAX(CGRectGetMaxY(l.thumb), top + row.size.height) + kLyricsTop;
-    l.stage = CGRectMake(CGRectGetMinX(area), lines, area.size.width, CGRectGetMinY(bar) - kLyricsBottom - lines);
+    // The title row's width: all of a phone's, and the column in the middle of an iPad's full screen player.
+    l.stage = CGRectMake(CGRectGetMinX(row), lines, row.size.width, CGRectGetMinY(bar) - kLyricsBottom - lines);
+    l.anchor = lines + l.stage.size.height * SGKaraokeAnchor;
     l.ok = l.stage.size.height > kLivingHeight / 2 && l.lift < 0;
     return l;
 }
@@ -321,6 +327,10 @@ BOOL SGRPlayerLyricsOpen(void) {
     return sg_open;
 }
 
+UIView *SGRPlayerSpotifyView(void) {
+    return sg_host;
+}
+
 CGRect SGRPlayerLyricsThumbFrameIn(UIView *host) {
     if (!sg_open || !host) return CGRectNull;
     UIView *playerHost = sg_host;
@@ -390,6 +400,7 @@ static void place(SGRPlayerLyricsOverlay *overlay, UIView *host, SGRLyricsLayout
     plate.center = CGPointMake(CGRectGetMidX(overlay.thumb.bounds), CGRectGetMidY(overlay.thumb.bounds));
     overlay.stage.bounds = (CGRect){CGPointZero, stage.size};
     overlay.stage.center = CGPointMake(CGRectGetMidX(stage), CGRectGetMidY(stage));
+    overlay.lyrics.anchor = l.anchor - CGRectGetMinY(l.stage);
 }
 
 // Where the thumbnail's view has to go to land on `l.thumb`, as a transform about its own center: the
@@ -512,7 +523,8 @@ static void setAlone(BOOL alone, BOOL animated);
 // in. The queue, devices and ⋯ sheets can be presented from the player's topmost parent rather than the
 // player, which the player's own presentedViewController would miss, and Sing's explanation is an alert on
 // the top controller (SGRSingButton.m).
-static BOOL coveredBySheet(void) {
+BOOL SGRPlayerCoveredBySheet(void) {
+    if (SGRSystemMenuShowsSheet()) return YES;
     UIViewController *top = SGTopController();
     UIView *host = sg_host;
     if (!top.viewIfLoaded || !host || [host isDescendantOfView:top.viewIfLoaded]) return NO;
@@ -521,19 +533,19 @@ static BOOL coveredBySheet(void) {
     return YES;
 }
 
-// Whether the clock runs: the lines up with the controls, the song playing with the app in front, no finger
-// on the player and VoiceOver off (which keeps the controls up, and starts the clock again when it goes).
+// Whether the clock runs: the lines up with the controls and not under the landscape player, the song playing with the
+// app in front, no finger on the player and VoiceOver off (which keeps the controls up, and starts the clock again when it goes).
 static BOOL mayCount(void) {
     SPTPlayerState *state = SGPlayerState();
     UIView *host = sg_host;
-    return sg_playerVisible && SGRLyricsHideMode() != SGRLyricsHideOff && sg_open && !sg_alone && !sg_touching && host.window && state && !state.isPaused
+    return sg_playerVisible && SGRLyricsHideMode() != SGRLyricsHideOff && sg_open && !sg_alone && !sg_touching && host.window && !SGRCoveredByWindow(host) && state && !state.isPaused
         && !UIAccessibilityIsVoiceOverRunning()
         && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
 }
 
 // Whether the controls may fade as it runs out: not under a sheet, nor while Sing gets ready.
 static BOOL mayRest(void) {
-    return mayCount() && !coveredBySheet() && SGSingCurrentState() != SGSingStatePreparing;
+    return mayCount() && !SGRPlayerCoveredBySheet() && SGSingCurrentState() != SGSingStatePreparing;
 }
 
 // The clock starts again at every touch. Run out while something keeps the controls up (a sheet, Sing getting
@@ -669,8 +681,8 @@ static void setAlone(BOOL alone, BOOL animated) {
         if (!overlay.superview || !l.ok) return;
         place(overlay, host, l);
         overlay.thumb.transform = thumbTransform(l);
-        // The lines take the new height in this same spring, so the sung line rides with the stage rather than
-        // springing to the new anchor at the next line (SGRKaraokeView's layoutSubviews).
+        // The lines take the new height and anchor in this same spring, so the sung line holds its place on screen
+        // as the stage moves (SGRKaraokeView's layoutSubviews).
         [overlay.lyrics layoutIfNeeded];
     };
     void (^fade)(void) = ^{
@@ -700,13 +712,6 @@ static void setOpen(BOOL open, BOOL animated) {
     SGRLyricsLayout l = layoutIn(host);
     if (open && !l.ok) {
         SGLog(@"redesign player: the lyrics have nowhere to go (stage %.0fx%.0f, lift %.0f)", l.stage.size.width, l.stage.size.height, l.lift);
-        return;
-    }
-    // The thumbnail is the Kit's picture drawn again, and Spotify's cover goes as it appears: without a
-    // picture there would be a hole where the cover was, so the cover stays and the lyrics wait.
-    UIImage *picture = SGRNowPlayingArtwork(NULL, NULL);
-    if (open && !picture) {
-        SGLog(@"redesign player: no artwork read yet, the lyrics stay down");
         return;
     }
     NSUInteger transition = ++sg_lyricsTransition;
@@ -746,7 +751,8 @@ static void setOpen(BOOL open, BOOL animated) {
     // Under Reduce Motion the lines only fade, without growing.
     CGAffineTransform entering = SGRReduceMotion() ? CGAffineTransformIdentity : CGAffineTransformMakeScale(kLyricsEnterScale, kLyricsEnterScale);
     if (open) {
-        overlay.cover.image = SGRNowPlayingArtwork(NULL, NULL);
+        // Offline no artwork may ever be read: the thumbnail is then Spotify's cover as it is drawn, its placeholder too.
+        overlay.cover.image = SGRNowPlayingArtwork(NULL, NULL) ?: SGRPlayerCoverPicture();
         overlay.stage.alpha = 0;
         overlay.stage.transform = entering;
         // Once a drag, as it starts: the lines resize then and not again under the finger. Scrolling on hides,
@@ -754,7 +760,7 @@ static void setOpen(BOOL open, BOOL animated) {
         if (!overlay.lyrics.browsingBegan) {
             overlay.lyrics.browsingBegan = ^(BOOL onward) {
                 if (!onward) setAlone(NO, YES);
-                else if (!UIAccessibilityIsVoiceOverRunning() && !coveredBySheet()) setAlone(YES, YES);
+                else if (!UIAccessibilityIsVoiceOverRunning() && !SGRPlayerCoveredBySheet()) setAlone(YES, YES);
             };
         }
         // Spotify's cover goes the moment the redesign's own takes its place: the same picture at the
@@ -863,7 +869,7 @@ static void replace(void) {
         if (!overlay.lyrics.browsingBegan) {
             overlay.lyrics.browsingBegan = ^(BOOL onward) {
                 if (!onward) setAlone(NO, YES);
-                else if (!UIAccessibilityIsVoiceOverRunning() && !coveredBySheet()) setAlone(YES, YES);
+                else if (!UIAccessibilityIsVoiceOverRunning() && !SGRPlayerCoveredBySheet()) setAlone(YES, YES);
             };
         }
     }
@@ -1052,12 +1058,10 @@ static void durationUnitLaidOut(UIViewController *unit) {
 - (void)linesKept:(NSNotification *)note {
     if (![note.object isEqual:SGKaraokePlayingTrack()]) return;
     if (SGRPlayerLyricsAvailable()) SGRPlayerLyricsChanged();
-    else [self closeIfNone];
-    SGRPlayerLandscapeLinesChanged();
-}
-
-- (BOOL)none {
-    return _graceOver && !SGRPlayerLyricsAvailable() && !SGKaraokeLooking(SGKaraokePlayingTrack());
+    else {
+        [self closeIfNone];
+        SGRPlayerLandscapeLyricsChanged();
+    }
 }
 
 // The lines go once the grace is over and nothing is looking for the track's own any more.
@@ -1086,7 +1090,6 @@ static void durationUnitLaidOut(UIViewController *unit) {
         _graceOver = YES;
         if (sg_open) setOpen(NO, NO);
         else SGRPlayerLyricsChanged();
-        SGRPlayerLandscapeLinesChanged();
         return;
     }
     _graceOver = NO;
@@ -1096,17 +1099,13 @@ static void durationUnitLaidOut(UIViewController *unit) {
         if (![self->_track isEqualToString:track]) return;
         self->_graceOver = YES;
         [self closeIfNone];
-        SGRPlayerLandscapeLinesChanged();
+        SGRPlayerLandscapeLyricsChanged();
     });
 }
 
 @end
 
 static SGRPlayerLyricsWatcher *sg_watcher;
-
-BOOL SGRPlayerLyricsNone(void) {
-    return [sg_watcher none];
-}
 
 %ctor {
     if (!SGRedesignedUI()) return;
@@ -1143,6 +1142,9 @@ BOOL SGRPlayerLyricsNone(void) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SGRPlayerLyricsChanged(); });
             }
         });
+    }];
+    [NSNotificationCenter.defaultCenter addObserverForName:SGRCoveringWindowDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+        restartRest();
     }];
     // VoiceOver keeps the controls up: turned on, it brings them back.
     [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityVoiceOverStatusDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
