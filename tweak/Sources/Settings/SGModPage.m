@@ -860,6 +860,7 @@ static void markRestartRows(NSArray<SGModSection *> *sections, BOOL page) {
 }
 
 @implementation SGModPage {
+    SGModRow *_picking;   // the picture row a card was tapped on, while the rows that follow come in
     NSArray<SGModSection *> *_sections;
     NSArray<NSArray<SGModRow *> *> *_shown;   // each section's rows that show now (SGModRow.visible)
     UIView *_intro;
@@ -1003,6 +1004,7 @@ static void markRestartRows(NSArray<SGModSection *> *sections, BOOL page) {
             for (NSIndexPath *path in coming) rows = CGRectUnion(rows, [table rectForRowAtIndexPath:path]);
             [self scrollToward:rows];
         }
+        self->_picking = nil;
         if (done) done();
     }];
     return YES;
@@ -1023,10 +1025,17 @@ static void markRestartRows(NSArray<SGModSection *> *sections, BOOL page) {
     return MAX(-inset.top, MIN(y, most));
 }
 
-// By as much as brings `rows` into view, but half the room at most either way, and never past the content.
+// By as much as brings `rows` into view, but half the room at most either way, and never past the content or past the
+// picture row whose pick they came with: the next pick is on it.
 - (void)scrollToward:(CGRect)rows {
     UIEdgeInsets inset = self.rowInsets;
-    [self bring:rows within:(self.tableView.bounds.size.height - inset.top - inset.bottom) / 2];
+    CGFloat limit = (self.tableView.bounds.size.height - inset.top - inset.bottom) / 2;
+    NSIndexPath *picking = _picking ? [self pathOfRow:_picking] : nil;
+    if (picking) {
+        CGFloat above = CGRectGetMinY([self.tableView rectForRowAtIndexPath:picking]) - (self.tableView.contentOffset.y + inset.top);
+        limit = MAX(0, MIN(limit, above));
+    }
+    [self bring:rows within:limit];
 }
 
 // Answers whether the table scrolls.
@@ -1045,6 +1054,11 @@ static void markRestartRows(NSArray<SGModSection *> *sections, BOOL page) {
 
 - (void)refreshVisibility {
     [self showRowsThen:nil];
+}
+
+- (void)showRowsPickedOn:(SGModRow *)row {
+    _picking = row;
+    if (![self showRowsThen:nil]) _picking = nil;
 }
 
 static SGModRow *switchForRow(SGModRow *row, NSArray<SGModSection *> *sections) {
@@ -1444,7 +1458,10 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
         [cell showRow:row waiting:waiting];
         showWaiting(cell, waiting, [self switchFor:row].title);
         __weak typeof(self) weakSelf = self;
-        cell.picked = ^{ [weakSelf refreshVisibility]; };
+        cell.picked = ^{
+            [weakSelf readValues];   // another row's pictures may follow this one
+            [weakSelf showRowsPickedOn:row];
+        };
         return cell;
     }
     if (row.segments.count) {
@@ -1556,18 +1573,15 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
 - (UIButton *)menuButtonFor:(SGModRow *)row {
     NSString *current = row.value();
     __weak typeof(self) weakSelf = self;
-    NSMutableArray<UIAction *> *(^actions)(void) = ^{
-        NSMutableArray<UIAction *> *items = [NSMutableArray array];
-        [row.menu enumerateObjectsUsingBlock:^(NSString *name, NSUInteger i, BOOL *stop) {
-            UIAction *item = [UIAction actionWithTitle:SGL(name) image:row.menuPicture ? row.menuPicture((NSInteger)i) : nil identifier:nil handler:^(UIAction *action) {
-                if (row.chosen) row.chosen((NSInteger)i);
-                [weakSelf.tableView reloadData];
-            }];
-            item.state = [name isEqualToString:current] ? UIMenuElementStateOn : UIMenuElementStateOff;
-            [items addObject:item];
+    NSMutableArray<UIAction *> *items = [NSMutableArray array];
+    [row.menu enumerateObjectsUsingBlock:^(NSString *name, NSUInteger i, BOOL *stop) {
+        UIAction *item = [UIAction actionWithTitle:SGL(name) image:nil identifier:nil handler:^(UIAction *action) {
+            if (row.chosen) row.chosen((NSInteger)i);
+            [weakSelf.tableView reloadData];
         }];
-        return items;
-    };
+        item.state = [name isEqualToString:current] ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [items addObject:item];
+    }];
     UIButtonConfiguration *look = [UIButtonConfiguration plainButtonConfiguration];
     NSString *shown = SGAccessibilityTextSize() ? nil : SGL(current);   // under the title instead
     look.attributedTitle = shown ? [[NSAttributedString alloc] initWithString:shown attributes:@{NSFontAttributeName: SGTitleFont()}] : nil;
@@ -1577,8 +1591,7 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
     look.baseForegroundColor = SGGrey();
     look.contentInsets = NSDirectionalEdgeInsetsMake(14, 12, 14, 0);
     UIButton *button = [UIButton buttonWithConfiguration:look primaryAction:nil];
-    // Pictures are read when the menu opens, not each time the row is drawn.
-    button.menu = [UIMenu menuWithChildren:row.menuPicture ? @[[UIDeferredMenuElement elementWithUncachedProvider:^(void (^done)(NSArray<UIMenuElement *> *)) { done(actions()); }]] : actions()];
+    button.menu = [UIMenu menuWithChildren:items];
     button.showsMenuAsPrimaryAction = YES;
     button.accessibilityLabel = SGL(row.title);
     button.accessibilityValue = SGL(current);

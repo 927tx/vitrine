@@ -58,6 +58,11 @@ typedef NS_ENUM(NSInteger, SGRPlayerBackgroundKind) {
 SGRPlayerBackgroundKind SGRPlayerBackground(void);
 // The names of the choices, in order.
 NSArray<NSString *> *SGRPlayerBackgroundNames(void);
+// A small drawing of one, filling `size`, into the current context.
+void SGRPlayerBackgroundDraw(SGRPlayerBackgroundKind kind, CGSize size);
+// The Player page's row of them, a swatch for each; `picked` runs once a new one is in effect (BackgroundPictures.m).
+@class SGModRow;
+SGModRow *SGRPlayerBackgroundRow(void (^picked)(void));
 
 // The field behind the player, nil until the player has laid out once (PlayerField.x).
 SGRArtworkField *SGRPlayerField(void);
@@ -105,6 +110,8 @@ void SGRPlayerSetCoverHidden(BOOL hidden);
 
 BOOL SGRPlayerLyricsAvailable(void);
 BOOL SGRPlayerLyricsOpen(void);
+// Opens the transcript of the podcast episode playing, which stands in for lyrics. NO for anything else.
+BOOL SGRPlayerOpenTranscript(void);
 // The thumbnail on screen while the lyrics are open, in `host`'s coordinates; CGRectNull when lyrics are closed
 // or the thumbnail has not laid out.
 CGRect SGRPlayerLyricsThumbFrameIn(UIView *host);

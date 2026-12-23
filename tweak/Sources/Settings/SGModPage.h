@@ -56,6 +56,7 @@
 // read at launch: it calls SGRestartWillChange with that part, so only a change to that part counts.
 @property (nonatomic, copy) void (^willChange)(void);
 // A choice row's: a line under each name in its list, in the same order, and what runs once one is stored.
+// A picture row shows the picked one's under its cards, in the room of the longest, so a pick moves no row.
 @property (nonatomic, copy) NSArray<NSString *> *choiceNotes;
 @property (nonatomic, copy) NSString *choiceFooter;   // under a choice row's list
 @property (nonatomic, copy) void (^chosen)(NSInteger index);
@@ -69,14 +70,18 @@
 @property (nonatomic, copy) NSNumber *neutral;
 // A menu row's (SGMenuRow): the names its pull-down menu offers, the current one being whichever `value` reads.
 @property (nonatomic, copy) NSArray<NSString *> *menu;
-// The picture beside each of a menu row's names, where the row has them. Asked for each time the menu opens.
-@property (nonatomic, copy) UIImage *(^menuPicture)(NSInteger index);
 // A drawing at the leading edge of a switch, choice or menu row, in place of its symbol.
 @property (nonatomic, copy) UIImage *(^thumbnail)(CGSize size);
 // A picture row's (SGPictureRow), with `segments`, `segmentIndex` and `setSegmentIndex`: the drawing on each card.
 @property (nonatomic, copy) UIImage *(^picture)(NSInteger index, CGSize size);
+// A picture row whose pictures are app icons: small squares with a home screen icon's corners, their names in small type.
+@property (nonatomic) BOOL iconPictures;
 // `picture` is slow to draw and safe off the main thread: the page opens at once and each card fills in as it is drawn.
 @property (nonatomic) BOOL slowPicture;
+// The size of a picture row's pictures, in place of the one its width gives: small swatches.
+@property (nonatomic) CGSize pictureSize;
+// What a picture row's drawings follow besides their index: each is drawn again when this answers something new.
+@property (nonatomic, copy) NSString *(^pictureState)(void);
 // What `thumbnail` and `picture` have drawn for this row, so each is drawn once.
 @property (nonatomic, readonly) NSMutableDictionary<NSString *, UIImage *> *drawn;
 // The row's own cell, asked for each time the row is drawn, in place of everything else the page would draw. The cell
@@ -111,6 +116,8 @@
 - (instancetype)initWithTitle:(NSString *)title intro:(NSString *)intro sections:(NSArray<SGModSection *> *)sections footer:(NSString *)footer;
 // Asks every row's `visible` again, after something other than a switch on the page changed what it reads.
 - (void)refreshVisibility;
+// Reads the rows' values in view again now, not at the page's next second.
+- (void)readValues;
 // Rows draw their symbol on a colored tile; off, the default, they show none. Mod Settings' main page has them.
 @property (nonatomic) BOOL tiles;
 // The root settings search reads the same descriptors the page draws, without loading its view.

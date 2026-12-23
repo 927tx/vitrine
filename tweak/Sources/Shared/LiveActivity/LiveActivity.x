@@ -61,6 +61,10 @@ static const NSTimeInterval kRefresh = 20;
 // background, where none can start, the card is ended at kEndAfter, just short of the 8 h, so it goes rather than freezes.
 static const NSTimeInterval kRenewAfter = 60 * 60;
 static const NSTimeInterval kEndAfter = 8 * 60 * 60 - 5 * 60;
+// With nothing playing for this long the card ends. Shorter, it may be the gap between two songs, and in the background
+// an ended card cannot be started again.
+static const NSTimeInterval kEmptyFor = 10;
+static const NSTimeInterval kEmptyLate = 2;   // over the timer's leeway, a tenth of the wait
 // Tracks up next: the queue view shows three on the lock screen and in the Dynamic Island, the
 // control menu's queue tab three.
 static const NSUInteger kUpNextQueue = 3;
@@ -102,6 +106,7 @@ static NSDate *sg_lastStart;
 // When a start was refused (activities off, or the request failed), leaving none showing.
 static NSDate *sg_refusedAt;
 static NSDate *sg_lastSent;
+static NSDate *sg_emptySince;   // when the player was first seen with no track under a card sent; nil with one
 static SGLiveActivityTab sg_tab;
 
 static void tick(void) API_AVAILABLE(ios(17.0));
@@ -337,6 +342,7 @@ static void arm(NSInteger changeMs) API_AVAILABLE(ios(17.0)) {
     if (sleepIn > 0) wait = MIN(wait, sleepIn + 0.5);
     BOOL front = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
     if (front || awaitingCover()) wait = MIN(wait, kLooseTick);
+    if (sg_emptySince) wait = MIN(wait, MAX(0, kEmptyFor + sg_emptySince.timeIntervalSinceNow));
     // A ms on, past the truncation of the position; the line is the one wake that has to be on time.
     NSTimeInterval line = changeMs > 0 ? (changeMs + 1) / 1000.0 / speed : -1;
     BOOL exact = line > 0 && line < wait;
@@ -349,12 +355,37 @@ static void arm(NSInteger changeMs) API_AVAILABLE(ios(17.0)) {
                               (uint64_t)((exact ? 0.05 : wait / 10) * NSEC_PER_SEC));
 }
 
+// The player has no track: the card would keep the last song up. Only one sent by this launch ends: before that the
+// player's track is not in yet, and a card left from the launch before waits for it.
+static void endWhenEmpty(void) API_AVAILABLE(ios(17.0)) {
+    if (!sg_shown) return;
+    NSTimeInterval empty = -sg_emptySince.timeIntervalSinceNow;
+    // Well past the tick arm() set for it, Spotify was suspended meanwhile and may be waking to play: counted again.
+    if (!sg_emptySince || empty > kEmptyFor + kEmptyLate) {
+        sg_emptySince = [NSDate date];
+        return;
+    }
+    if (empty < kEmptyFor) return;
+    [SGLiveActivityBridge end];
+    SGLog(@"live activity: ended, nothing playing for %.0f s", kEmptyFor);
+    sg_shown = nil;
+    sg_shownFields = nil;
+    sg_lastStart = nil;
+    sg_emptySince = nil;
+}
+
 // Answers the song ms until the lyrics' line can next change, -1 for none.
 static NSInteger update(void) API_AVAILABLE(ios(17.0)) {
     NSInteger changeMs = -1;
     id<SPTPlayer> player = SGKaraokePlayer();
     SPTPlayerState *state = player.state;
     SPTPlayerTrack *track = state.track;
+    // Not without a state, or with a track whose title is still to come: neither says that nothing plays.
+    if (state && !track) {
+        endWhenEmpty();
+        return changeMs;
+    }
+    sg_emptySince = nil;
     if (!track.trackTitle.length) return changeMs;
     NSString *trackID = SGKaraokePlayingTrack();
 
@@ -389,7 +420,7 @@ static NSInteger update(void) API_AVAILABLE(ios(17.0)) {
     if (duration > 0 && position >= 0) {
         // The bar runs by the clock, so at another speed the track's times are scaled to it: the start then stays
         // where it is as the track plays, and is not sent again every few seconds.
-        double played = position / 1000.0, speed = SGPlayerSpeed() > 0 ? SGPlayerSpeed() : 1;
+        double played = position / 1000.0, speed = state.playbackSpeed > 0 ? state.playbackSpeed : 1;
         trackStart = [NSDate dateWithTimeIntervalSinceNow:-played / speed];
         trackStart = [NSDate dateWithTimeIntervalSince1970:round(trackStart.timeIntervalSince1970)];
         // Playing, the start only moves on a seek or a new track; paused, it creeps on with the clock and
@@ -611,6 +642,7 @@ void SGSetLiveActivityEnabled(BOOL on) {
         sg_shownFields = nil;
         sg_lastStart = nil;
         sg_refusedAt = nil;
+        sg_emptySince = nil;
         // A sleep timer runs on its own clock (SleepTimer.m) and stays set: the shortcut and the control set it
         // with the card off, and a card switched back on shows it from its first tick.
         if (!on) {
@@ -628,6 +660,10 @@ void SGSetLiveActivityEnabled(BOOL on) {
             [center addObserverForName:SGLyricsTranslationsDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
                 dispatch_async(dispatch_get_main_queue(), ^{ tickSoon(); });
             }];
+            // A song with a speed of its own, whose bar runs at that one, and an output with a delay of its own.
+            for (NSNotificationName name in @[SGPlayerSongSpeedDidChangeNotification, SGLyricsDelayDidChangeNotification]) {
+                [center addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) { tickSoon(); }];
+            }
             // The card's intents post from a background thread. With a queue, the post would wait for main, which
             // waits on Spotify's core at a launch in the background: no queue, and on to main without waiting.
             [center addObserverForName:@"SGLiveActivityPlay" object:nil queue:nil usingBlock:^(NSNotification *note) {

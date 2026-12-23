@@ -24,6 +24,9 @@
 // The geometry is re-applied on every layout pass of the units, since a new track rebuilds the
 // elements inside them, and it is undone before the player closes: the bar morphs back into a full
 // size cover, which a thumbnail would not match.
+//
+// Under a player style (Theme/PlayerSkin.h) none of it flies: the style has a cover and a title of its own, elsewhere,
+// so the thumbnail, the title and the lines are where they belong from the start and fade as the style does.
 #import <UIKit/UIGestureRecognizerSubclass.h>
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
@@ -34,7 +37,9 @@
 #import "Shared/Sing/Sing.h"
 #import "Shared/Lyrics/KaraokeLines.h"
 #import "Shared/Lyrics/Lyrics.h"
+#import "Shared/LyricsSources/LyricsSources.h"
 #import "Shared/LocalFiles/LocalFiles.h"
+#import "Redesigned/Theme/PlayerSkin.h"
 #import "Player.h"
 
 static const CGFloat kThumbSide = 72;          // the cover once the lyrics are up
@@ -49,8 +54,8 @@ static const CGFloat kLyricsBottom = 8;        // above the progress bar
 static const CGFloat kLyricsEnterScale = 0.96;
 static const NSTimeInterval kLyricsIn = 0.3, kLyricsInDelay = 0.12, kLyricsOut = 0.16;
 // A track that changes while the lines are up has this long to bring its own before they are put away. A
-// look for them still running then is waited out, since a local file's sources are asked one after another,
-// up to 6 s each, with a Musixmatch token fetched first the first time.
+// look for them still running then is waited out: on a slow connection the sources can take up to 20 s
+// (LyricsSources.m), with a Musixmatch token fetched first the first time.
 static const NSTimeInterval kLyricsGrace = 3;
 // Below this the player has not laid out yet and nothing can be measured from it.
 static const CGFloat kLivingHeight = 200;
@@ -717,9 +722,11 @@ static void setOpen(BOOL open, BOOL animated) {
     NSUInteger transition = ++sg_lyricsTransition;
     if (!open) setAlone(NO, NO);
     else if (host.window) sg_playerVisible = YES;
+    BOOL styled = SGRPlayerSkinShowing();   // it goes with this change as the lyrics open, and comes with it as they close
     sg_open = open;
     syncAwake();
     SGRPlayerLyricsChanged();
+    styled = styled || SGRPlayerSkinShowing();
 
     if (!open && (!animated || !l.ok)) {
         // There is no cover geometry to animate to during a DJ voice.
@@ -742,14 +749,14 @@ static void setOpen(BOOL open, BOOL animated) {
     if (l.ok) place(overlay, host, l);
     CGAffineTransform away = thumbTransform(l);
     // Over an animated artwork the cover is hidden, so the thumbnail fades where it sits rather than flying
-    // to or from an empty slot.
-    BOOL fades = SGRPlayerMotionShowing();
+    // to or from an empty slot. Under a style there is no slot at all.
+    BOOL fades = styled || SGRPlayerMotionShowing();
     // The state it starts from, so the animation has both ends of every value and nothing jumps into it.
     overlay.thumb.transform = open && !fades ? CGAffineTransformIdentity : away;
     overlay.thumb.alpha = open && fades ? 0 : 1;
     overlay.cover.layer.cornerRadius = thumbRadius(l, fades || !open);
-    // Under Reduce Motion the lines only fade, without growing.
-    CGAffineTransform entering = SGRReduceMotion() ? CGAffineTransformIdentity : CGAffineTransformMakeScale(kLyricsEnterScale, kLyricsEnterScale);
+    // Under Reduce Motion, and a style, the lines only fade, without growing.
+    CGAffineTransform entering = styled || SGRReduceMotion() ? CGAffineTransformIdentity : CGAffineTransformMakeScale(kLyricsEnterScale, kLyricsEnterScale);
     if (open) {
         // Offline no artwork may ever be read: the thumbnail is then Spotify's cover as it is drawn, its placeholder too.
         overlay.cover.image = SGRNowPlayingArtwork(NULL, NULL) ?: SGRPlayerCoverPicture();
@@ -769,12 +776,15 @@ static void setOpen(BOOL open, BOOL animated) {
         [overlay hideCoverList:SGRPlayerCoverList()];
     }
 
+    // The style still covers the title row as the lyrics open, and covers it again before it goes back (settled).
+    if (styled && open) [UIView performWithoutAnimation:^{ placeTitleRow(l); }];
+
     // Moves and fades apart, as in setAlone: Reduce Motion takes the move and keeps the thumbnail's fade over
     // an animated artwork and the chips'.
     void (^move)(void) = ^{
         overlay.thumb.transform = open || fades ? away : CGAffineTransformIdentity;
         overlay.cover.layer.cornerRadius = thumbRadius(l, open || fades);
-        placeTitleRow(l);
+        if (!styled) placeTitleRow(l);
     };
     void (^fade)(void) = ^{
         overlay.thumb.alpha = (!open && fades) || sg_thumbKeptHidden ? 0 : 1;
@@ -788,6 +798,7 @@ static void setOpen(BOOL open, BOOL animated) {
         if (sg_lyricsTransition != transition) return;
         sg_moving = NO;
         if (open) return;
+        if (styled) [UIView performWithoutAnimation:^{ placeTitleRow(l); }];
         [overlay restoreCoverList];
         [overlay removeFromSuperview];
     };
@@ -1097,10 +1108,24 @@ static void durationUnitLaidOut(UIViewController *unit) {
     // The lines already up wait out a grace for the new track's before they go, a track after it its own.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kLyricsGrace * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (![self->_track isEqualToString:track]) return;
-        self->_graceOver = YES;
-        [self closeIfNone];
-        SGRPlayerLandscapeLyricsChanged();
+        // Asked for Spotify's own request, the sources are no look of SGKaraokeLooking's.
+        NSString *trackID = SGKaraokePlayingTrack();
+        if (!SGLyricsFetching(trackID)) {
+            [self graceEndedFor:track];
+            return;
+        }
+        SGLyricsFetch(trackID, ^(SGLyricsResult *result) {
+            // After the others who waited for the answer, one of whom keeps the lines.
+            dispatch_async(dispatch_get_main_queue(), ^{ [self graceEndedFor:track]; });
+        });
     });
+}
+
+- (void)graceEndedFor:(NSString *)track {
+    if (![_track isEqualToString:track]) return;
+    _graceOver = YES;
+    [self closeIfNone];
+    SGRPlayerLandscapeLyricsChanged();
 }
 
 @end

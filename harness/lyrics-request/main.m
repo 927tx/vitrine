@@ -7,6 +7,7 @@
 #import "Core/SGCore.h"
 #import "Headers/SPTPlayer.h"
 #import "Shared/AnimatedArtwork/AnimatedArtwork.h"
+#import "Shared/AudioEffects/AudioEffectsPresets.h"
 #import "Shared/LocalFiles/LocalFiles.h"
 #import "Shared/LocalFiles/LocalLyrics.h"
 #import "Shared/LockScreenLyrics/LockScreenLyrics.h"
@@ -91,6 +92,7 @@ void SGLyricsFetch(NSString *track, void (^done)(SGLyricsResult *result)) {
 }
 
 static NSInteger sg_spotifyAsked;
+static BOOL sg_spotifyHasNone;
 // Every request of the process ends here.
 @interface HarnessServer : NSURLProtocol
 @end
@@ -99,6 +101,12 @@ static NSInteger sg_spotifyAsked;
 + (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request { return request; }
 - (void)startLoading {
     dispatch_async(dispatch_get_main_queue(), ^{ sg_spotifyAsked++; });
+    if (sg_spotifyHasNone) {
+        [self.client URLProtocol:self didReceiveResponse:[[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:404 HTTPVersion:nil headerFields:nil]
+              cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+        [self.client URLProtocolDidFinishLoading:self];
+        return;
+    }
     NSMutableArray *lines = [NSMutableArray array];
     for (NSInteger i = 0; i < 40; i++) [lines addObject:@{@"startTimeMs": [@(i * 1000) stringValue], @"words": @"la la la la"}];
     NSData *body = [NSJSONSerialization dataWithJSONObject:@{@"lyrics": @{@"syncType": @"LINE_SYNCED", @"lines": lines}} options:0 error:nil];
@@ -148,7 +156,8 @@ NSString *SGLocalFileLyricsKey(NSString *uri) { return nil; }
 SGLyricsResult *SGImportedLRCFor(NSString *track, NSString *title, NSString *artist) { return nil; }
 SGLyricsProvider *SGLyricsProviderFor(NSString *key) { return nil; }
 void SGLyricsPrefetch(NSString *track) {}
-id SGLyricsKeptAnswer(NSString *track) { return nil; }
+// The sources are sure of "none" for the song named so, and could not say for any other.
+id SGLyricsKeptAnswer(NSString *track) { return [track isEqualToString:@"surely none"] ? NSNull.null : nil; }
 void SGLyricsRestoreKept(NSString *track, id kept) {}
 void SGLyricsSetCredit(NSString *track, NSString *credit) {}
 void SGLyricsNotesEmptied(void) {}
@@ -162,6 +171,9 @@ BOOL SGPixieSavedLines(NSString *track, void (^done)(NSArray<SGKaraokeLine *> *l
 BOOL SGSingOn(void) { return NO; }
 double SGSingHeldLead(void) { return 0; }
 double SGSingLeadOf(SPTPlayerState *state) { return 0; }
+static NSString *sg_output;
+NSString *SGAutoEqOutputUID(void) { return sg_output; }
+NSString *SGAutoEqOutputName(void) { return sg_output; }
 
 #pragma mark - checks
 
@@ -180,7 +192,7 @@ static NSArray<SGKaraokeLine *> *song(void) {
     NSMutableArray<NSString *> *texts = [NSMutableArray array];
     for (NSInteger i = 0; i < 40; i++) {
         [starts addObject:@(i * 1000)];
-        [texts addObject:@"la la la la"];
+        [texts addObject:[NSString stringWithFormat:@"la %ld la la", (long)i]];
     }
     return SGKaraokeEstimatedLines(starts, texts);
 }
@@ -206,6 +218,65 @@ static BOOL shown(void) {
     if (reader(@"line")) return [sg_system[MPMediaItemPropertyArtist] hasPrefix:@"la"];
     if (reader(@"artwork")) return sg_artwork != nil;
     return SGKaraokeLinesForTrack(SGKaraokePlayingTrack()).count > 0;
+}
+
+static void playOn(NSString *output) {
+    sg_output = output;
+    [NSNotificationCenter.defaultCenter postNotificationName:SGAutoEqOutputsChangedNotification object:nil];
+}
+
+// The headphones have a delay of their own, a second, and the speaker the general 100 ms.
+static void checkOutputs(void) {
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:SGKeyLyricsOutputDelays];
+    SGSetInt(SGKeyLyricsDelay, 100);
+    playOn(@"speaker");
+    check(SGKaraokeDelayMs() == 100, @"an output without a delay of its own has the general one");
+    playOn(@"headphones");
+    SGLyricsSetOutputDelayMs(1000);
+    SGLyricsSetTrackOffsetMs(@"output", 50);
+    play(@"output");
+    sg_answer = song();
+    check(SGKaraokeDelayMs() == 1050, @"one with it has that, and the song's offset on top");
+    pass(2.5);
+    NSString *late = sg_system[MPMediaItemPropertyArtist];
+    playOn(@"speaker");
+    pass(0.1);
+    NSString *general = sg_system[MPMediaItemPropertyArtist];
+    playOn(@"headphones");
+    pass(0.1);
+    NSString *again = sg_system[MPMediaItemPropertyArtist];
+    if (reader(@"line")) check([late hasPrefix:@"la 1 "] && [general hasPrefix:@"la 2 "] && [again hasPrefix:@"la 1 "],
+                               @"the line follows a change of output at once, both ways");
+    SGLyricsSetOutputDelayMs(-1);
+    check(SGKaraokeDelayMs() == 150 && !SGKeptFor(SGKeyLyricsOutputDelays, @"headphones"), @"forgotten, it has the general one again");
+    SGLyricsSetTrackOffsetMs(@"output", 0);
+    SGSetInt(SGKeyLyricsDelay, 0);
+}
+
+// Neither the sources nor Spotify had lines. A source that could not say has the song asked for again after a pause; a
+// sure "none" has not. And timed lines of Spotify's that were kept while the sources were out stand over plain text.
+static void checkUnsure(void) {
+    sg_spotifyHasNone = YES;
+    play(@"unsure");
+    pass(1);
+    SGKaraokeRequestLyrics(@"unsure");
+    check(sg_asked == 1, [NSString stringWithFormat:@"after a source could not say, not asked again at once: %ld", (long)sg_asked]);
+    SGKaraokeRequestLyrics(@"surely none");
+    pass(10);
+    sg_asked = 0;
+    sg_answer = song();
+    SGKaraokeRequestLyrics(@"surely none");
+    check(sg_asked == 0, @"a song that surely has none is not asked for again");
+    SGKaraokeRequestLyrics(@"unsure");
+    pass(0.5);
+    check(sg_asked == 1 && shown(), @"one that a source could not say for is, after 10 s");
+    SGKaraokeKeepLines(@"timed", song());   // in once the look below is out, before its answer
+    play(@"timed");
+    sg_answer = SGKaraokeStaticLines(@[@"la", @"la"]);
+    pass(0.5);
+    check(SGKaraokeLinesTiming(SGKaraokeLinesForTrack(@"timed")) == SGKaraokeTimingLine && !SGKaraokeLooking(@"timed"),
+          @"plain text of the sources does not replace timed lines kept meanwhile");
+    sg_spotifyHasNone = NO;
 }
 
 int main(void) {
@@ -254,6 +325,8 @@ int main(void) {
         pass(0.3);
         check(!before && shown() && sg_spotifyAsked == 1,
               [NSString stringWithFormat:@"Spotify is asked as soon as it can be, and its lines are shown: %ld requests", (long)sg_spotifyAsked]);
+        if (!again) checkUnsure();
+        checkOutputs();
     }
     printf(failures ? "  FAILED: %d\n" : "  all passed\n", failures);
     return failures ? 1 : 0;

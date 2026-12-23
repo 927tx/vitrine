@@ -10,6 +10,7 @@
 // With Hide upsells on, an in-app message that links to the purchase page is answered empty; that rule is the mod's.
 #import "Core/SGSpotifyBuild.h"
 #import "Core/SGCore.h"
+#import "Core/SGUIMode.h"
 #import "AdBlock.h"
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
@@ -22,7 +23,9 @@ static BOOL ads, premium, upsells;
 static NSData *(*pixieAttributes)(NSData *);
 // Pixie's build patched Spotify for Offline Backup, so the core property that turns it on is safe to force.
 static BOOL offlineBackup;
-static NSDate *started;
+// When the login the thirty seconds below belong to began: launch, and later the login after a logout. No time while
+// nobody is signed in after a logout, which leaves those seconds open however long the next login takes.
+static _Atomic(CFAbsoluteTime) started;
 static NSObject *cacheLock;
 static NSData *cachedCustomize;         // the last rewritten customize body, for a 304 and re-fetches
 static NSData *cachedNebulaAttributes;  // the last rewritten nebula body, replayed for 304s on 9.2+
@@ -32,7 +35,7 @@ static char kBufferKey, kServedKey, kPassKey, kCoreAdKey, kKindKey;
 typedef NS_ENUM(NSInteger, SGNet) { SGNetPass, SGNetBlock, SGNetPatch };
 
 static NSTimeInterval elapsed(void) {
-    return -started.timeIntervalSinceNow;
+    return CFAbsoluteTimeGetCurrent() - started;
 }
 
 static BOOL has(NSString *text, NSString *needle) {
@@ -125,7 +128,7 @@ static unsigned kindOf(NSURL *url) {
          | ((premium && (isBootstrap(path) || isCustomize(path)
               || isNebulaAttributes(path) || isRemoteConfiguration(path)))
              || (pixieAttributes && isNebulaAttributes(path)) || (offlineBackup && isRemoteConfiguration(path))
-             || (ads && isFeed(path)) || (upsells && isMessage(path)) ? kPatched : 0);
+             || (ads && isFeed(path)) || SGRHomeHidesFeedSections(url) || (upsells && isMessage(path)) ? kPatched : 0);
 }
 
 // The thirty seconds are read at each call, as the task's data and its end arrive.
@@ -174,7 +177,7 @@ static NSData *blockedReply(NSString *path) {
 
 static NSData *patched(NSURL *url, NSData *body) {
     NSString *path = url.path.lowercaseString ?: @"";
-    if (isFeed(path)) return SGStripFeed(body);
+    if (isFeed(path)) return SGStripFeed(url, body, ads);
     if (isMessage(path)) {
         if (!sellsPremium(body)) return body;
         SGAdBlockCountOne(@"Requests");
@@ -433,6 +436,24 @@ static NSURLRequest *unconditional(NSURLRequest *request) {
     return plain;
 }
 
+// The kept replies are one account's, and the thirty seconds one login's. Every end of a session comes through the first
+// call, a logout by the user or by the server (read in 9.1.90's binary); no launch that finds its account signed in does.
+%group Account
+%hook SPTAuthSessionImplementation
+- (void)callSessionDidLogoutOnDelegateWithReason:(NSInteger)reason {
+    started = INFINITY;
+    @synchronized (cacheLock) { cachedCustomize = cachedNebulaAttributes = cachedRemoteConfiguration = nil; }
+    SGLog(@"signed out: the kept account replies are dropped");
+    %orig;
+}
+// Spotify's own set up of a session it has just opened. The replies kept since the logout are already the new account's.
+- (void)setDelegate:(id)delegate on:(id)scheduler {
+    if (isinf(started)) started = CFAbsoluteTimeGetCurrent();
+    %orig;
+}
+%end
+%end
+
 %group PremiumRequests
 %hook NSURLSession
 - (NSURLSessionDataTask *)dataTaskWithRequest:(NSURLRequest *)request {
@@ -465,6 +486,7 @@ static Class checkedDelegate(NSString *name) {
 }
 
 %ctor {
+    SGRHomeCheckSavedFeeds();
     ads = SGHidden(SGKeyHideAds);
     premium = SGHidden(SGKeyFakePremium);
     upsells = SGHidden(SGKeyHideUpsells);
@@ -484,8 +506,9 @@ static Class checkedDelegate(NSString *name) {
         dlclose(handle);
         break;
     }
-    if (!ads && !premium && !upsells && !pixieAttributes) return;
-    started = NSDate.date;
+    // The redesigned Home takes sections out of its feed whatever these switches say.
+    if (!ads && !premium && !upsells && !SGRedesignedUI() && !pixieAttributes) return;
+    started = CFAbsoluteTimeGetCurrent();
     cacheLock = [NSObject new];
     Class dataLoader = modern ? checkedDelegate(@"SPTDataLoaderService") : objc_getClass("SPTDataLoaderService");
     if (dataLoader) {
@@ -510,6 +533,7 @@ static Class checkedDelegate(NSString *name) {
         if (modern) SGActivateProductStateForce();
     }
     if (premium || pixieAttributes) {
+        %init(Account);
         %init(PremiumRequests);
         SEL selector = @selector(dataTaskWithRequest:);
         Class local = objc_getClass("__NSURLSessionLocal");

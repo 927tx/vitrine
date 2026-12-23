@@ -28,13 +28,12 @@ UIViewController *SGLanguagePage(void) {
             [NSUserDefaults.standardUserDefaults setObject:code forKey:SGKeyLanguage];
             SGPrefsChanged();
             [page.tableView reloadData];
-            SGOfferRestart(@"The language changes when Spotify starts again. Spotify closes now; open it again to see it.");
         });
         row.checked = ^BOOL { return chosen(code); };
         return row;
     };
     NSMutableArray<SGModRow *> *translated = [NSMutableArray array];
-    for (NSString *code in SGLanguageCodes()) [translated addObject:languageRow(SGLanguageName(code), SGLanguageEnglishName(code), code)];
+    for (NSString *code in SGLanguageCodes()) [translated addObject:languageRow(SGLanguageName(code), SGLanguageTranslatedName(code), code)];
     NSMutableArray<SGModSection *> *sections = [NSMutableArray arrayWithArray:@[
         SGSection(nil, @[languageRow(@"Automatic", follows, nil), languageRow(@"English", @"Built in", @"en")]),
         SGNotedSection(@"Machine translated", translated,

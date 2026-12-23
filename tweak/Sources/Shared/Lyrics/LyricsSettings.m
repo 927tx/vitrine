@@ -2,6 +2,7 @@
 #import "Core/SGCore.h"
 #import "Settings/SGModPage.h"
 #import "Lyrics.h"
+#import "Shared/AudioEffects/AudioEffectsPresets.h"
 #import "Shared/LocalFiles/LocalLyrics.h"
 #import "Shared/LockScreenLyrics/LockScreenLyrics.h"
 #import "Shared/LyricsSources/LyricsSources.h"
@@ -84,6 +85,10 @@ SGModRow *SGLyricsRomanisedReplaceRow(void) {
     return redrawsLyrics(row);
 }
 
+SGModRow *SGLyricsFuriganaRow(void) {
+    return redrawsLyrics(SGOptionRow(@"Furigana", @"Small hiragana over the kanji in Japanese lyrics", SGKeyLyricsFurigana));
+}
+
 SGModRow *SGLyricsRhymesRow(void) {
     return redrawsLyrics(SGOptionRow(@"Highlight rhymes", @"Rhyming words in English lyrics share a color", SGKeyLyricsRhymes));
 }
@@ -94,8 +99,27 @@ SGModRow *SGLyricsWordTimingRow(void) {
 }
 
 // Read wherever lines are timed, so it applies as the thumb moves.
-SGModRow *SGLyricsDelayRow(void) {
-    return SGSliderRow(@"Delay", nil, 0, 1000, 25, ^double { return SGInt(SGKeyLyricsDelay, 0); },
-                       ^(double value) { SGSetInt(SGKeyLyricsDelay, lround(value)); },
+static SGModRow *delayRow(NSString *title, NSInteger (^get)(void), void (^set)(NSInteger ms)) {
+    return SGSliderRow(title, nil, 0, 1000, 25, ^double { return get(); }, ^(double value) { set(lround(value)); },
                        ^NSString *(double value) { return [NSString stringWithFormat:@"%ld ms", lround(value)]; });
+}
+
+NSArray<SGModRow *> *SGLyricsDelayRows(void) {
+    SGModRow *general = delayRow(@"General delay", ^NSInteger { return SGInt(SGKeyLyricsDelay, 0); }, ^(NSInteger ms) {
+        SGSetInt(SGKeyLyricsDelay, ms);
+        SGLyricsDelayMoved();
+    });
+    // The page asks for the values and the rows that show each second, so they follow a change of output.
+    BOOL (^known)(void) = ^BOOL { return SGAutoEqOutputUID() != nil; };
+    SGModRow *output = SGStatRow(@"Playing on", ^NSString *{ return SGAutoEqOutputName(); });
+    output.visible = known;
+    NSArray<NSString *> *choices = @[@"General", @"Custom"];
+    SGModRow *which = SGMenuRow(@"Delay for this output", choices, ^NSString *{ return choices[SGLyricsOutputDelayMs() >= 0]; }, ^(NSInteger index) {
+        if (index == (SGLyricsOutputDelayMs() >= 0)) return;
+        SGLyricsSetOutputDelayMs(index ? SGLyricsDelayMs() : -1);
+    });
+    which.visible = known;
+    SGModRow *own = delayRow(@"Custom delay", ^NSInteger { return SGLyricsDelayMs(); }, ^(NSInteger ms) { SGLyricsSetOutputDelayMs(ms); });
+    own.visible = ^BOOL { return SGLyricsOutputDelayMs() >= 0; };
+    return @[general, output, which, own];
 }

@@ -24,7 +24,6 @@
 #import "Settings/SGPageStyle.h"
 #import "Shared/Player/PlayerEvents.h"
 #import "Shared/Player/PlayerState.h"
-#import "Shared/Player/SpeedPitch.h"
 #import "Shared/Haptics/Haptics.h"
 #import "Redesigned/Kit/SGRBridges.h"
 #import "Redesigned/Kit/SGRGlass.h"
@@ -248,7 +247,10 @@ static BOOL hasWords(SGKaraokeLine *line) {
     BOOL _untranslated;   // whether a line with words has no translation, which a translator can fill in
     SGTranslationSource *_saved;   // who made the song's saved translation and when, nil with none saved
     NSString *_savedLanguage;      // the language of that saved file: the setting can change while the lyrics are open
-    BOOL _foreign;        // whether the song is in a language other than the one translations are asked in
+    BOOL _foreign;        // whether the song is in a language other than the one translations are asked in, as last read
+    NSArray<SGKaraokeLine *> *_foreignLines;   // the lines and the language _foreign was last asked for (readLanguage)
+    NSString *_foreignLanguage;
+    BOOL _awaitsLanguage; // no answer in that language yet, so the button waits rather than turn from one thing into another
     NSArray<SGKaraokeLine *> *_passedOver;   // lines kept for the song that changed nothing here, not looked at again
     UIView *_extrasBox;   // the Kit's glass and _extras over it, which holds none, so its alpha can fade
     UIButton *_extras;
@@ -772,7 +774,7 @@ static BOOL hasWords(SGKaraokeLine *line) {
     NSInteger ms = _sample ? [self positionMs]
                            : (NSInteger)((state.isPaused ? state.positionAsOfTimestamp : state.position) * 1000) - SGKaraokeDelayMs();
     if (ms == _reported) return;
-    double expected = _reported + (CACurrentMediaTime() - _clockTime) * 1000 * (_sample ? 1 : SGPlayerSpeed());
+    double expected = _reported + (CACurrentMediaTime() - _clockTime) * 1000 * self.songSpeed;
     if ((!_sample && state.isPaused) || fabs(ms - expected) > kClockSnapMs) [self stir];
 }
 
@@ -898,6 +900,15 @@ static BOOL anyUntranslated(NSArray<SGKaraokeLine *> *lines) {
     return NO;
 }
 
+// Whether these are the same lines, one for one by their words, with finer timing.
+static BOOL timedFiner(NSArray<SGKaraokeLine *> *lines, NSArray<SGKaraokeLine *> *than) {
+    if (lines.count != than.count || SGKaraokeLinesTiming(lines) >= SGKaraokeLinesTiming(than)) return NO;
+    for (NSUInteger i = 0; i < lines.count; i++) {
+        if (![SGKaraokeLineText(lines[i]) isEqualToString:SGKaraokeLineText(than[i])]) return NO;
+    }
+    return YES;
+}
+
 // Whether a run of a line is swept word by word, as KaraokeLines.m's wholeFrom has it, rather than lit whole.
 static BOOL sweeps(SGKaraokeLine *run, BOOL sweepsEstimates) {
     return run && (run.timing == SGKaraokeTimingWords || (run.timing == SGKaraokeTimingLine && sweepsEstimates));
@@ -917,7 +928,6 @@ static BOOL sweeps(SGKaraokeLine *run, BOOL sweepsEstimates) {
     _plain = SGKaraokeLinesTiming(_lines) == SGKaraokeTimingNone;
     _savedLanguage = SGLyricsTranslationTarget();
     _saved = _sample ? nil : SGLyricsSyncSavedTranslation(_track, _savedLanguage, _lines);
-    _foreign = SGKaraokeInAnotherLanguage(_lines, _savedLanguage);
     NSInteger sungTo = 0;   // the top of the song counts as where the singing before the first line ends
     for (NSUInteger i = 0; i < count; i++) {
         SGKaraokeLine *line = _lines[i];
@@ -942,8 +952,35 @@ static BOOL sweeps(SGKaraokeLine *run, BOOL sweepsEstimates) {
         _hasTranslation = _hasTranslation || line.translation.length;
         _untranslated = _untranslated || (!line.translation.length && hasWords(line));
     }
+    [self readLanguage];
     [self offerExtras];
     [self askMeanings];
+}
+
+// Whether the song is in another language, for offerExtras: a recognizer reads every line, so off the main thread
+// (it reads only the lines' words, which never change once made), and only when the answer decides the offer. The
+// same lines are not read again, and the last answer stands while lines that came in for the song are read.
+- (void)readLanguage {
+    if (_sample || !_untranslated || SGHidden(SGKeyLyricsTranslateEverySong)) return;
+    NSArray<SGKaraokeLine *> *lines = _lines;
+    NSString *language = _savedLanguage;
+    BOOL sameLanguage = [language isEqualToString:_foreignLanguage];
+    if (lines == _foreignLines && sameLanguage) return;
+    if (!sameLanguage) {
+        _foreign = NO;
+        _awaitsLanguage = YES;
+    }
+    _foreignLines = lines;
+    _foreignLanguage = language;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        BOOL foreign = SGKaraokeInAnotherLanguage(lines, language);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (lines != self->_foreignLines || language != self->_foreignLanguage) return;
+            self->_foreign = foreign;
+            self->_awaitsLanguage = NO;
+            [self offerExtras];
+        });
+    });
 }
 
 // Measures the song for the width and, once that is in, places it; Spotify's own lines stay in view
@@ -951,7 +988,11 @@ static BOOL sweeps(SGKaraokeLine *run, BOOL sweepsEstimates) {
 - (void)rebuild {
     [self dropLineViews];
     _browsing = NO;
-    _scroll.contentOffset = CGPointZero;
+    // A finger still dragging is let go of, and the animated: call stops a list still rolling, which contentOffset alone does
+    // not: the offset would move on, and followSong puts back only a page that is browsed.
+    _scroll.panGestureRecognizer.enabled = NO;
+    _scroll.panGestureRecognizer.enabled = YES;
+    [_scroll setContentOffset:CGPointZero animated:NO];
     _builtWidth = self.bounds.size.width;
     if (_builtWidth <= 2 * _margin) return;
     _font = [UIFont systemFontOfSize:_fontSize weight:UIFontWeightBold];
@@ -962,13 +1003,14 @@ static BOOL sweeps(SGKaraokeLine *run, BOOL sweepsEstimates) {
     }];
 }
 
-// Measures the song in the style, and finds its rhymes, off the main thread, then hands the answer over.
+// Measures the song in the style, and finds its rhymes and its kanji's readings, off the main thread, then hands the answer over.
 - (void)measure:(SGKaraokeStyle *)style then:(void (^)(NSArray<NSNumber *> *tops, NSArray<NSNumber *> *rooms))done {
     NSArray<SGKaraokeLine *> *lines = _lines;
     CGFloat width = _builtWidth - 2 * _margin, gap = _lineGap;
     NSUInteger build = _build;
-    BOOL rhyming = SGFlag(SGKeyLyricsRhymes, NO);
+    BOOL rhyming = SGFlag(SGKeyLyricsRhymes, NO), furigana = SGFlag(SGKeyLyricsFurigana, NO);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+        if (furigana) style.readings = SGLyricsFurigana(lines);   // before the measuring: a row under readings is taller
         NSArray<NSNumber *> *rooms;
         NSArray<NSNumber *> *tops = SGKaraokeLineTops(lines, width, style, gap, &rooms);
         if (rhyming) style.rhymes = SGLyricsRhymes(lines);
@@ -1149,7 +1191,7 @@ static BOOL sweeps(SGKaraokeLine *run, BOOL sweepsEstimates) {
         [items addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[share]]];
     }
     _extras.menu = sharesOnly ? nil : [UIMenu menuWithChildren:items];
-    _extrasBox.hidden = NO;
+    _extrasBox.hidden = _awaitsLanguage;
     [self setNeedsLayout];
 }
 
@@ -1217,6 +1259,10 @@ static BOOL sweeps(SGKaraokeLine *run, BOOL sweepsEstimates) {
 
 - (void)dropLines {
     _lines = nil;
+    _foreign = NO;
+    _foreignLines = nil;
+    _foreignLanguage = nil;
+    _awaitsLanguage = NO;
     _passedOver = nil;
     _builtWidth = 0;
     _seekAt = 0;   // a tap's hold is on the old song's time
@@ -1539,6 +1585,12 @@ static BOOL sweeps(SGKaraokeLine *run, BOOL sweepsEstimates) {
     }
 }
 
+// The state's rather than SGPlayerSpeed, which is this iPhone's sound's: another device plays the song at Spotify's.
+- (double)songSpeed {
+    double speed = _sample ? 1 : SGPlayerState().playbackSpeed;
+    return speed > 0 ? speed : 1;
+}
+
 // The player's position run on by the frame times the display will show and eased toward each new
 // reading, so the sweep follows neither the callback's jitter nor the small jumps of the core's
 // corrections. A seek or a new track is too far off to ease and is taken at once.
@@ -1559,7 +1611,7 @@ static BOOL sweeps(SGKaraokeLine *run, BOOL sweepsEstimates) {
     BOOL running = raw != _reported;   // a paused player reports the same position every frame
     if (running) _stillSince = 0;
     else if (!_stillSince) _stillSince = shown;
-    double speed = _sample ? 1 : SGPlayerSpeed();
+    double speed = self.songSpeed;
     double reported = raw + (running ? (shown - CACurrentMediaTime()) * 1000 * speed : 0);
     double predicted = _clock + (running ? (shown - _clockTime) * 1000 * speed : 0);
     double error = reported - predicted;
@@ -1589,10 +1641,23 @@ static BOOL sweeps(SGKaraokeLine *run, BOOL sweepsEstimates) {
     if (kept && kept != _lines && kept != _passedOver) {
         BOOL translated = !_hasTranslation && kept.count == _lines.count && SGKaraokeLinesTiming(kept) == SGKaraokeLinesTiming(_lines)
             && SGKaraokeHasTranslations(kept);
-        if (translated || SGKaraokeOnlyWordsDiffer(_lines, kept)) {
+        BOOL words = !translated && SGKaraokeOnlyWordsDiffer(_lines, kept);
+        BOOL finer = !translated && !words && !_plain && _translating != _lines && timedFiner(kept, _lines);
+        if (translated || words || finer) {
             // Musixmatch's translations come in a moment after the lines, as copies of them, and so do the words a
-            // source starred out: the song is restyled with them where it stands.
-            SGLog(@"karaoke: %@ of %@ came in", translated ? @"translations" : @"starred words", track);
+            // source starred out: the song is restyled with them where it stands. So it is with the same lines timed
+            // finer, from a source that answered late.
+            SGLog(@"karaoke: %@ of %@ came in", translated ? @"translations" : words ? @"starred words" : @"finer timing", track);
+            if (finer) {
+                [self creditTo:nil];   // another source's, asked for below
+                _dotsLine = -1;
+                // A translation made for these words is theirs too, and may still be on its way into its file.
+                for (NSUInteger i = 0; i < kept.count; i++) {
+                    if (!_lines[i].translationMade || kept[i].translation.length) continue;
+                    kept[i].translation = _lines[i].translation;
+                    kept[i].translationMade = YES;
+                }
+            }
             if (_translating == _lines) _translating = kept;
             if (_tops) {
                 _lines = kept;
@@ -1612,7 +1677,7 @@ static BOOL sweeps(SGKaraokeLine *run, BOOL sweepsEstimates) {
             _builtWidth = 0;
             [self creditTo:nil];
             [self dropLineViews];
-        } else {
+        } else if (_translating != _lines) {   // else looked at again once the translation is in
             _passedOver = kept;
         }
     }
@@ -1648,7 +1713,7 @@ static BOOL sweeps(SGKaraokeLine *run, BOOL sweepsEstimates) {
 // Whether the playing song moves something on the page now or within kWakeLead: a sung line's words still
 // rising, sweeping or glowing, the dots that run at 1x while the song does not, or a change of what is sung.
 - (BOOL)movesSoon:(double)now {
-    double speed = _sample ? 1 : SGPlayerSpeed();
+    double speed = self.songSpeed;
     if (_dots.superview && speed != 1) return YES;   // they are put back on the song as it drifts from them
     for (NSUInteger i = 0; i < _sungCount; i++) {
         if (now < _spans[_sung[i]].settled) return YES;

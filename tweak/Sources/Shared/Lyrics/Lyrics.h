@@ -20,8 +20,9 @@ SGModRow *SGLyricsTranslationLanguageRow(void);
 SGModRow *SGLyricsWordTimingRow(void);
 SGModRow *SGLyricsRomanisedRow(void);
 SGModRow *SGLyricsRomanisedReplaceRow(void);
+SGModRow *SGLyricsFuriganaRow(void);
 SGModRow *SGLyricsRhymesRow(void);
-SGModRow *SGLyricsDelayRow(void);
+NSArray<SGModRow *> *SGLyricsDelayRows(void);
 
 // Shows a line written in another alphabet (Japanese, Korean, Chinese, Cyrillic, Greek, Thai, Arabic,
 // Hebrew, Devanagari...) again under itself in Latin letters, before its translation. Off by default.
@@ -42,6 +43,19 @@ NSString *SGLyricsRomanised(NSString *text, BOOL japanese);
 SGKaraokeLine *SGLyricsRomanisedLine(SGKaraokeLine *line, BOOL japanese);
 // Whether any of the lines has kana in it.
 BOOL SGLyricsLooksJapanese(NSArray<SGKaraokeLine *> *lines);
+
+// Small hiragana over the kanji of a Japanese song's lines, for how they read. Off by default. Only the redesign's lyrics
+// view draws it, and it applies at once: the switch posts the notification above.
+#define SGKeyLyricsFurigana @"spotifyglass.lyricsFurigana"
+// How one run of kanji reads.
+@interface SGLyricsReading : NSObject
+@property (nonatomic) NSRange range;            // the kanji, in the line's SGKaraokeLineText
+@property (nonatomic, copy) NSString *text;     // in hiragana
+@end
+// Furigana.m: the readings of each line and backing row that has kanji, in order; nil for a song that is not Japanese,
+// told by its share of kana. From the source's pronunciation where the line has one that fits it, else the system's
+// tokenizer. Offline, safe off the main thread, where it belongs, and kept on each line.
+NSMapTable<SGKaraokeLine *, NSArray<SGLyricsReading *> *> *SGLyricsFurigana(NSArray<SGKaraokeLine *> *lines);
 
 // Rhyming words of English lyrics share a color, on a chip of it. Off by default. Only the redesign's lyrics view
 // draws it, and it applies at once: the switch posts the notification above.
@@ -234,12 +248,24 @@ BOOL SGLyricsStandAsideForEevee(void);
 // The base62 id, a local file's lyrics key (Shared/LocalFiles), nil before the player reported.
 NSString *SGKaraokePlayingTrack(void);
 NSInteger SGKaraokePositionMs(void);     // negative when unknown
-// The Lyrics page's Delay: every line shows this many ms later than the song, for headphones that play
+// The Lyrics page's General delay: every line shows this many ms later than the song, for headphones that play
 // behind it. Whatever times lines against the position compares them with the position less this, and a
 // tap on a line seeks to its start plus this. Read at every call, so a change applies at once. It is that Delay
 // plus the playing song's own offset (below), so every reader of it times that song the same.
 #define SGKeyLyricsDelay @"spotifyglass.lyricsDelay"
 NSInteger SGKaraokeDelayMs(void);
+// An audio output's own delay, which stands in for the General delay whenever it plays (LyricsDelay.m): a list of the last 20
+// outputs given one, by the audio session port's UID (SGKeepFor). Negative for an output without one, and setting that
+// forgets it. Set on the main thread, read on any.
+#define SGKeyLyricsOutputDelays @"spotifyglass.lyricsOutputDelays"
+NSInteger SGLyricsOutputDelayMs(void);
+void SGLyricsSetOutputDelayMs(NSInteger ms);
+// The delay of the output playing, its own or the general one, without the song's offset.
+NSInteger SGLyricsDelayMs(void);
+// Posted on the main thread when another output or a change of a setting moves SGKaraokeDelayMs, for what sleeps until the
+// next line. A new song's offset comes with the song.
+#define SGLyricsDelayDidChangeNotification @"SGLyricsDelayDidChange"
+void SGLyricsDelayMoved(void);
 // One song's offset, in ms and with the same sign as the Delay (positive shows its lines later), set from the
 // redesigned player's ⋯. Kept as track id -> ms for the last 300 songs given one; 0 forgets the song's.
 #define SGKeyLyricsTrackOffsets @"spotifyglass.lyricsTrackOffsets"

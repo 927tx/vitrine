@@ -91,6 +91,31 @@ void SGSetInt(NSString *key, NSInteger value) {
     SGPrefsChanged();
 }
 
+static NSUInteger keptIndex(NSArray *list, NSString *identifier) {
+    return [list indexOfObjectPassingTest:^BOOL(id entry, NSUInteger i, BOOL *stop) {
+        return [entry isKindOfClass:NSDictionary.class] && [entry[@"id"] isEqual:identifier];
+    }];
+}
+
+NSDictionary *SGKeptFor(NSString *key, NSString *identifier) {
+    NSArray *list = [NSUserDefaults.standardUserDefaults arrayForKey:key];
+    NSUInteger index = keptIndex(list, identifier);
+    return list && index != NSNotFound ? list[index] : nil;
+}
+
+void SGKeepFor(NSString *key, NSString *identifier, NSDictionary *entry, NSUInteger limit) {
+    NSMutableArray *list = [NSMutableArray arrayWithArray:[NSUserDefaults.standardUserDefaults arrayForKey:key]];
+    NSUInteger index = keptIndex(list, identifier);
+    if (index != NSNotFound) [list removeObjectAtIndex:index];
+    if (entry) {
+        NSMutableDictionary *named = [entry mutableCopy];
+        named[@"id"] = identifier;
+        [list addObject:named];
+        if (list.count > limit) [list removeObjectsInRange:NSMakeRange(0, list.count - limit)];
+    }
+    SGPrefsWriteUnmemoized(^{ [NSUserDefaults.standardUserDefaults setObject:list forKey:key]; });
+}
+
 NSString *const SGFlagOverridePrefix = @"spotifyglass.flag.";
 
 id SGFlagOverride(NSString *key) {
@@ -154,6 +179,8 @@ BOOL SGPrefsKeyIsInstallState(NSString *key) {
             // Which server SponsorBlock's private user id was last set for (the id is in the Keychain), and segments
             // marked and not sent yet.
             @"spotifyglass.sponsorblock.userID", @"spotifyglass.sponsorblock.drafts",
+            // Whether the Home feeds Spotify saved here have their previews.
+            @"spotifyglass.redesign.home.savedWithoutPreviews",
             // What the update check last fetched and told, the signing warning, the tour and the other notes this
             // install has shown. The update check's two choices (its notice and betas) are settings and travel.
             @"spotifyglass.update.checked", @"spotifyglass.update.releases", @"spotifyglass.update.told", @"spotifyglass.signing.", @"spotifyglass.onboarding.", @"spotifyglass.whatsnew.seen",
