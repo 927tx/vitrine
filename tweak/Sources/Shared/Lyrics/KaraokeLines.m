@@ -8,7 +8,7 @@
 #import "KaraokeLines.h"
 
 static const CGFloat kRowTighten = 2;
-static const CGFloat kDimAlpha = 0.3, kFillEdge = 22, kLift = 2.5;
+static const CGFloat kDimAlpha = 0.35, kFillEdge = 22, kLift = 2.5;
 // The (oh, aye) hanging under a line: smaller, a little dimmer, and just clear of it.
 static const CGFloat kBackingScale = 0.62, kBackingAlpha = 0.8, kBackingGap = 4;
 static const CGFloat kBackingCueScale = 0.85;   // an on-cue backing row's size while it is out of sight
@@ -59,10 +59,8 @@ void SGKaraokeSetGlowAndWave(CGFloat glow, CGFloat wave) {
 + (instancetype)filterWithType:(NSString *)type;
 @end
 
-// Whether a line is written right to left, told by its first letter the way the Unicode bidi algorithm
-// tells a paragraph's direction. Each line is asked on its own, since a song can mix scripts, and the
-// phone's language has no say in it.
-BOOL SGKaraokeReadsRightToLeft(NSString *text) {
+// The way a text's first letter is written: 1 for right to left, -1 for left to right, 0 for a text with no letter.
+static int wayOf(NSString *text) {
     static NSCharacterSet *rightToLeft, *leftToRight;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -78,8 +76,15 @@ BOOL SGKaraokeReadsRightToLeft(NSString *text) {
         [scripts formIntersectionWithCharacterSet:NSCharacterSet.letterCharacterSet];
         rightToLeft = [scripts copy];
     });
-    NSUInteger first = [text rangeOfCharacterFromSet:rightToLeft].location;
-    return first != NSNotFound && first < [text rangeOfCharacterFromSet:leftToRight].location;
+    NSUInteger right = [text rangeOfCharacterFromSet:rightToLeft].location, left = [text rangeOfCharacterFromSet:leftToRight].location;
+    return right == left ? 0 : right < left ? 1 : -1;   // equal only when there is neither
+}
+
+// Whether a line is written right to left, told by its first letter the way the Unicode bidi algorithm
+// tells a paragraph's direction. Each line is asked on its own, since a song can mix scripts, and the
+// phone's language has no say in it.
+BOOL SGKaraokeReadsRightToLeft(NSString *text) {
+    return wayOf(text) > 0;
 }
 
 BOOL SGKaraokeAlignsRight(SGKaraokeLine *line) {
@@ -122,6 +127,7 @@ static UILabel *wordLabel(NSString *text, UIFont *font, UIColor *color, CGRect f
 @property (nonatomic) BOOL whole;
 @property (nonatomic) double riseStart, riseEnd;
 // How far a reading over the word reaches past its two ends, which the sweep keeps dark before the word and lights by its end.
+// After it the last letter of a word that waves counts too, whose label is a little wider than the letter.
 @property (nonatomic, readonly) CGFloat reachBefore, reachAfter;
 - (void)fillTo:(CGFloat)cursor;
 - (void)showPlain;
@@ -164,6 +170,18 @@ static UILabel *readingLabel(SGKaraokeReadingPlace *place, UIFont *words, UIColo
     CGFloat _waveHeight;
 }
 
+// Reduce Motion: no lift and no wave. Read for every word on every frame, so it is kept, and heard as it changes (on main):
+// the lines already made stop moving too.
+static BOOL sg_still;
+static void followReduceMotion(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        sg_still = UIAccessibilityIsReduceMotionEnabled();
+        [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil queue:nil
+                                                    usingBlock:^(NSNotification *note) { sg_still = UIAccessibilityIsReduceMotionEnabled(); }];
+    });
+}
+
 // The word set letter by letter, each where the whole word would put it, in a view the word's size.
 static UIView *lettersOf(NSArray<NSString *> *letters, NSArray<NSNumber *> *xs, UIFont *font, UIColor *color, CGSize size,
                          NSMutableArray<UILabel *> *made) {
@@ -178,6 +196,7 @@ static UIView *lettersOf(NSArray<NSString *> *letters, NSArray<NSNumber *> *xs, 
 }
 
 // color: the word's when lit, white but for one that rhymes. The readings are part of the word, dim and lit like it.
+// rightToLeft: the line's direction. The word is swept in its own, which can be the other one.
 - (instancetype)initWithWord:(SGKaraokeWord *)word font:(UIFont *)font color:(UIColor *)color rightToLeft:(BOOL)rightToLeft
                     readings:(NSArray<SGKaraokeReadingPlace *> *)readings {
     CGSize size = [word.text sizeWithAttributes:@{NSFontAttributeName: font}];
@@ -186,12 +205,14 @@ static UIView *lettersOf(NSArray<NSString *> *letters, NSArray<NSNumber *> *xs, 
     _word = word;
     _riseStart = word.start;
     _riseEnd = word.end;
-    _rightToLeft = rightToLeft;
+    int way = wayOf(word.text);
+    _rightToLeft = way ? way > 0 : rightToLeft;
+    followReduceMotion();
     // Only a word held long enough to glow waves, and only one written left to right: a script that joins
     // its letters, as Arabic does, cannot be set a letter at a time.
     NSMutableArray<NSString *> *letters = [NSMutableArray array];
     NSMutableArray<NSNumber *> *xs = [NSMutableArray array];
-    if (word.end - word.start >= kGlowFromMs && !rightToLeft && !UIAccessibilityIsReduceMotionEnabled()) {
+    if (word.end - word.start >= kGlowFromMs && !rightToLeft && !_rightToLeft && !sg_still) {
         NSDictionary *attributes = @{NSFontAttributeName: font};
         [word.text enumerateSubstringsInRange:NSMakeRange(0, word.text.length) options:NSStringEnumerationByComposedCharacterSequences
                                    usingBlock:^(NSString *letter, NSRange range, NSRange enclosing, BOOL *stop) {
@@ -212,6 +233,7 @@ static UIView *lettersOf(NSArray<NSString *> *letters, NSArray<NSNumber *> *xs, 
             _letterAt[i] = (xs[i].doubleValue + next) / 2 / MAX(size.width, 1);
         }
         _waveHeight = font.pointSize * kWaveShare;
+        for (UILabel *letter in lit) _reachAfter = MAX(_reachAfter, CGRectGetMaxX(letter.frame) - self.bounds.size.width);
     } else {
         [self addSubview:wordLabel(word.text, font, [color colorWithAlphaComponent:kDimAlpha], self.bounds, rightToLeft)];
         _lit = wordLabel(word.text, font, color, self.bounds, rightToLeft);
@@ -228,17 +250,17 @@ static UIView *lettersOf(NSArray<NSString *> *letters, NSArray<NSNumber *> *xs, 
         _dimLetters = [_dimLetters arrayByAddingObject:dim];
         _litLetters = [_litLetters arrayByAddingObject:lit];
     }
-    // Hidden until the line is sung: a masked layer is drawn offscreen every frame even when the
-    // mask leaves nothing of it, and a song has hundreds of words waiting their turn.
-    _lit.hidden = YES;
+    _lit.hidden = YES;   // until it is sung (trim)
     [self addSubview:_lit];
 
     CGFloat width = self.bounds.size.width + 2 * kGlowReach + kFillEdge;
     _fill = [CAGradientLayer layer];
     _fill.colors = @[(id)UIColor.whiteColor.CGColor, (id)UIColor.whiteColor.CGColor, (id)UIColor.clearColor.CGColor];
     _fill.locations = @[@0, @((width - kFillEdge) / width), @1];
-    _fill.startPoint = CGPointMake(rightToLeft ? 1 : 0, 0.5);
-    _fill.endPoint = CGPointMake(rightToLeft ? 0 : 1, 0.5);
+    _fill.startPoint = CGPointMake(_rightToLeft ? 1 : 0, 0.5);
+    _fill.endPoint = CGPointMake(_rightToLeft ? 0 : 1, 0.5);
+    // It moves with the frame, by no animation of its own.
+    _fill.actions = @{@"position": NSNull.null, @"bounds": NSNull.null};
     _lit.layer.mask = _fill;
     _filled = NAN;
     [self fillTo:-CGFLOAT_MAX];
@@ -277,10 +299,19 @@ static UIView *lettersOf(NSArray<NSString *> *letters, NSArray<NSNumber *> *xs, 
     _filled = local;
     CGFloat lit = width + 2 * kGlowReach;
     CGFloat left = _rightToLeft ? width - local - kFillEdge / 2 : local - kFillEdge / 2 - lit;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
     _fill.frame = CGRectMake(left, -kGlowReach, lit + kFillEdge, height + 2 * kGlowReach);
-    [CATransaction commit];
+    [self trim];
+}
+
+// A masked layer is drawn offscreen on every frame, whatever its mask leaves of it, and a line has a dozen of them. So a
+// word the sweep has not reached is hidden, and one it has cleared, with its glow gone, drops its mask: only the word
+// or two being lit are drawn through one.
+- (void)trim {
+    if (_whole) return;
+    _lit.hidden = _glow == 0 && _filled <= -kFillEdge / 2 - _reachBefore;
+    BOOL cleared = _glow == 0 && _filled >= self.bounds.size.width + _reachAfter + kFillEdge / 2 - 0.01;   // the sums' rounding
+    CALayer *mask = cleared ? nil : _fill;
+    if (_lit.layer.mask != mask) _lit.layer.mask = mask;
 }
 
 // Rises like a critically damped spring let go as the word starts: no jolt, a long soft landing.
@@ -289,7 +320,7 @@ static UIView *lettersOf(NSArray<NSString *> *letters, NSArray<NSNumber *> *xs, 
     double x = MAX(0, ms - _riseStart + kFloatLeadMs) / MAX(_riseEnd - _riseStart, kFloatMinMs) * 5;
     // In steps of 1/8 pt, under half a pixel: a rising word is moved every other frame or so, and one that has
     // landed not at all (the curve itself only comes to rest seconds after the word).
-    CGFloat lift = round(kLift * (1 - (1 + x) * exp(-x)) * 8) / 8;
+    CGFloat lift = sg_still ? 0 : round(kLift * (1 - (1 + x) * exp(-x)) * 8) / 8;
     [self glowAt:ms];
     [self waveAt:ms];
     if (lift == _lift) return;
@@ -318,13 +349,11 @@ static double heldStrength(double held) {
     if (glow == _glow) return;
     _glow = glow;
     CALayer *layer = _lit.layer;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
     layer.shadowColor = UIColor.whiteColor.CGColor;
     layer.shadowOffset = CGSizeZero;
     layer.shadowRadius = kGlowRadius * (0.5 + glow / 2) * (0.75 + sg_glowScale / 4);
     layer.shadowOpacity = MIN(1, kGlowOpacity * glow * sg_glowScale);
-    [CATransaction commit];
+    [self trim];
 }
 
 // Each letter comes up on a smoothstep as the sweep nears it and stays up while the word is held, so a
@@ -333,7 +362,7 @@ static double heldStrength(double held) {
     if (!_litLetters || _whole) return;
     double held = _word.end - _word.start, along = (ms - _word.start) / held;
     double fade = ms <= _word.end ? 1 : MAX(0, 1 - (ms - _word.end) / kGlowFadeMs);
-    CGFloat height = _waveHeight * heldStrength(held) * fade * sg_waveScale;
+    CGFloat height = sg_still ? 0 : _waveHeight * heldStrength(held) * fade * sg_waveScale;
     for (NSUInteger i = 0; i < _litLetters.count; i++) {
         double p = MAX(0, MIN(1, (along - _letterAt[i] + kWaveLead) / kWaveSpan));
         CGFloat lift = round(height * p * p * (3 - 2 * p) * 4) / 4;   // quarter points, so most frames change nothing
@@ -363,6 +392,7 @@ static double heldStrength(double held) {
 - (void)unglow {
     _glow = 0;
     _lit.layer.shadowOpacity = 0;
+    [self trim];
 }
 
 @end
@@ -434,6 +464,7 @@ static const CGFloat kPairTighten = 2, kPairGap = 4, kPartGap = 6;
 @property (nonatomic) CGRect translation;   // CGRectNull without one
 @property (nonatomic) CGRect romanised;     // likewise
 @property (nonatomic, copy) NSString *romanisedText;
+@property (nonatomic, copy) NSString *translationRows, *romanisedRows;   // the two as they are set (inRows)
 @property (nonatomic) CGFloat backingTop;   // 0 without a backing row
 @property (nonatomic) CGFloat backingRoom;  // the height an on-cue backing row adds when shown, 0 for any other
 @end
@@ -507,7 +538,7 @@ static NSArray<SGKaraokeWord *> *fitted(NSArray<SGKaraokeWord *> *words, UIFont 
 // A run of words set in rows as wide as the page: where each goes along its row, which row, and where
 // it sits along the sweep, the rows laid end to end. A joined word follows the one before it flush:
 // the scripts that do not space their words would otherwise read with a gap between every syllable. A word
-// the source times by the syllable keeps its syllables on one row, unless it is wider than a row.
+// the source times by the syllable keeps its syllables on one row, unless it is wider than a row (breakRows).
 typedef struct {
     CGFloat x, width, offset;
     NSUInteger row;
@@ -518,34 +549,86 @@ static BOOL runsOn(NSArray<SGKaraokeWord *> *words, NSUInteger i) {
     return i > 0 && words[i].joined && !SGKaraokeWrapsBetweenPieces(words[i - 1].text) && !SGKaraokeWrapsBetweenPieces(words[i].text);
 }
 
-// Whether piece i, set at x, starts the next row: it does not fit, or it starts a word whose pieces fit together on a
-// row but not on what is left of this one. The pieces' widths are in `places`; the run ends before `end`.
-static BOOL wraps(NSArray<SGKaraokeWord *> *words, const SGKaraokePlace *places, NSUInteger i, NSUInteger end, CGFloat x, CGFloat width) {
-    CGFloat whole = places[i].width;
-    if (x + whole > width) return YES;
-    if (runsOn(words, i)) return NO;
-    for (NSUInteger k = i + 1; k < end && runsOn(words, k); k++) whole += places[k].width;
-    return whole <= width && x + whole > width;
+// The cost of setting pieces in rows, compared in this order: how many rows, how many of them hold one word alone, and
+// how uneven they are, as the squares of the room left over.
+typedef struct {
+    NSUInteger rows, alone;
+    double uneven;
+    NSUInteger next;   // the piece the second row starts with
+} SGRowsCost;
+
+static BOOL costsMore(SGRowsCost a, SGRowsCost b) {
+    if (a.rows != b.rows) return a.rows > b.rows;
+    if (a.alone != b.alone) return a.alone > b.alone;
+    return a.uneven > b.uneven;
+}
+
+// Puts the pieces from `from` up to `end` in rows, numbered from `row`: as few rows as they take, none with one word alone
+// where another break avoids it, and as even as can be. A word stays on one row unless it is wider than a row. The pieces'
+// widths are in `places`. Returns how many rows.
+static NSUInteger breakRows(NSArray<SGKaraokeWord *> *words, SGKaraokePlace *places, NSUInteger from, NSUInteger end, CGFloat space, CGFloat width,
+                            NSUInteger row) {
+    if (end <= from) return 0;
+    CGFloat all = 0;
+    for (NSUInteger i = from; i < end; i++) {
+        places[i].row = row;
+        all += places[i].width + (i > from && !words[i].joined ? space : 0);
+    }
+    if (all <= width) return 1;
+    // Where a row may start: at a word, and inside one that is wider than a row.
+    BOOL *starts = calloc(end + 1, sizeof(BOOL));
+    for (NSUInteger i = from, next; i < end; i = next) {
+        CGFloat whole = places[i].width;
+        for (next = i + 1; next < end && runsOn(words, next); next++) whole += places[next].width;
+        for (NSUInteger k = i; k < next; k++) starts[k] = k == i || whole > width;
+    }
+    starts[end] = YES;
+    // The best rows for the pieces from i on, found from the last piece back.
+    SGRowsCost *best = calloc(end + 1, sizeof(SGRowsCost));
+    for (NSUInteger i = end; i-- > from;) {
+        if (!starts[i]) continue;
+        CGFloat wide = 0;
+        NSUInteger held = 0;
+        best[i].rows = NSUIntegerMax;
+        for (NSUInteger k = i; k < end; k++) {
+            wide += places[k].width + (k > i && !words[k].joined ? space : 0);
+            held += starts[k];
+            if (!starts[k + 1]) continue;
+            if (wide > width && held > 1) break;
+            SGRowsCost rest = best[k + 1];
+            SGRowsCost cost = {rest.rows + 1, rest.alone + (held == 1), rest.uneven + (width - wide) * (width - wide), k + 1};
+            if (!costsMore(cost, best[i])) best[i] = cost;   // of two as good, the one with the longer first row
+        }
+    }
+    for (NSUInteger i = from, r = row; i < end; r++) {
+        NSUInteger next = best[i].next;
+        for (; i < next; i++) places[i].row = r;
+    }
+    NSUInteger rows = best[from].rows;
+    free(starts);
+    free(best);
+    return rows;
+}
+
+static CGFloat spaceIn(UIFont *font) {
+    return ceil([@" " sizeWithAttributes:@{NSFontAttributeName: font}].width);
 }
 
 static NSUInteger flow(NSArray<SGKaraokeWord *> *words, NSArray<NSNumber *> *widths, UIFont *font, CGFloat width, SGKaraokePlace *places) {
-    CGFloat space = ceil([@" " sizeWithAttributes:@{NSFontAttributeName: font}].width), x = 0, offset = 0;
-    NSUInteger row = 0;
+    CGFloat space = spaceIn(font), x = 0, offset = 0;
     for (NSUInteger i = 0; i < words.count; i++) places[i].width = widths[i].doubleValue;
+    NSUInteger rows = breakRows(words, places, 0, words.count, space, width, 0);
     for (NSUInteger i = 0; i < words.count; i++) {
-        CGFloat wide = places[i].width;
-        CGFloat lead = x > 0 && !words[i].joined ? space : 0;
-        if (x > 0 && wraps(words, places, i, words.count, x + lead, width)) {
-            x = lead = 0;
-            row++;
-        }
-        x += lead;
+        BOOL opens = i == 0 || places[i].row != places[i - 1].row;
+        CGFloat lead = opens || words[i].joined ? 0 : space;
+        x = opens ? 0 : x + lead;
         offset += lead;
-        places[i] = (SGKaraokePlace){x, wide, offset, row};
-        x += wide;
-        offset += wide;
+        places[i].x = x;
+        places[i].offset = offset;
+        x += places[i].width;
+        offset += places[i].width;
     }
-    return words.count ? row + 1 : 0;
+    return rows;
 }
 
 // The room furigana takes over a row of words in this font.
@@ -579,6 +662,55 @@ static void settle(CGRect *frames, NSUInteger *groups, NSUInteger count, NSUInte
         for (NSUInteger i = 0; i < count; i++) {
             if (groups[i] == g) frames[i].origin.x += shift;
         }
+    }
+}
+
+// Which words of a line are read against its direction, as the English ones of an Arabic line are, by the rules of the
+// Unicode bidi algorithm: a word is read as its letters are, a number as the letters before it, and a word of neither
+// (a dash) with the words on both its sides. NULL for a line written one way, which nearly all are; else to be freed.
+static BOOL *wordsAgainst(NSArray<SGKaraokeWord *> *words, BOOL rightToLeft) {
+    int line = rightToLeft ? 1 : -1;
+    int *ways = calloc(words.count + 1, sizeof(int));
+    BOOL mixed = NO;
+    for (NSUInteger i = 0; i < words.count; i++) {
+        ways[i] = wayOf(words[i].text);
+        mixed = mixed || ways[i] == -line;
+    }
+    if (!mixed) {
+        free(ways);
+        return NULL;
+    }
+    BOOL *against = calloc(words.count + 1, sizeof(BOOL));
+    int letters = line;
+    NSUInteger neither = 0;   // how many words before this one are of neither way
+    for (NSUInteger i = 0; i < words.count; i++) {
+        BOOL number = !ways[i] && [words[i].text rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet].location != NSNotFound;
+        if (!ways[i] && !number) {
+            neither++;
+            continue;
+        }
+        int way = number ? letters : ways[i];
+        against[i] = way != line;
+        if (against[i] && i > neither && against[i - neither - 1]) {
+            for (NSUInteger k = i - neither; k < i; k++) against[k] = YES;
+        }
+        neither = 0;
+        letters = way;
+    }
+    free(ways);
+    return against;
+}
+
+// Turns each run of words read against the line around within its row, so it reads in its own direction. The words lie as
+// flow puts them, in the line's.
+static void turnRuns(const BOOL *against, CGRect *frames, const NSUInteger *rows, NSUInteger count) {
+    if (!against) return;
+    for (NSUInteger i = 0, end; i < count; i = end) {
+        end = i + 1;
+        if (!against[i]) continue;
+        while (end < count && against[end] && rows[end] == rows[i]) end++;
+        CGFloat ends = CGRectGetMinX(frames[i]) + CGRectGetMaxX(frames[end - 1]);
+        for (NSUInteger k = i; k < end; k++) frames[k].origin.x = ends - CGRectGetMaxX(frames[k]);
     }
 }
 
@@ -725,13 +857,38 @@ static CGFloat layRun(NSArray<SGKaraokeWord *> **run, UIFont *font, NSArray<SGLy
     }
     NSMutableString *text = [NSMutableString string];
     for (SGKaraokeWord *word in words) [text appendString:word.text];
-    settle(rects, groups, count, rows, width, SGKaraokeReadsRightToLeft(text), right);
+    BOOL rightToLeft = SGKaraokeReadsRightToLeft(text), *against = wordsAgainst(words, rightToLeft);
+    turnRuns(against, rects, groups, count);
+    free(against);
+    settle(rects, groups, count, rows, width, rightToLeft, right);
     *frames = boxedFrames(rects, count);
     *offsets = offsetsOf(places, count);
     free(places);
     free(rects);
     free(groups);
     return y + high;
+}
+
+// The words under a row in the order they stand along it, in the line's direction: a word of several pieces by the first of
+// the leading words it spells out, and one read against the line with its pieces, and the words that share its leading
+// word, the other way round. `at` gets where each one's leading word starts. The order's places count from `from`.
+static void orderUnder(NSArray<SGKaraokeWord *> *under, NSUInteger from, NSUInteger until, const NSUInteger *matched, const CGRect *lead,
+                       const BOOL *against, NSUInteger *order, CGFloat *at) {
+    for (NSUInteger k = from, end; k < until; k = end) {
+        CGFloat x = CGRectGetMinX(lead[matched[k]]);
+        for (end = k + 1; end < until && under[end].joined; end++) x = MIN(x, CGRectGetMinX(lead[matched[end]]));
+        for (NSUInteger piece = k; piece < end; piece++) at[piece] = x;
+    }
+    for (NSUInteger k = from; k < until; k++) {
+        NSUInteger place = k;
+        while (place > from) {
+            NSUInteger before = order[place - 1];
+            if (at[before] < at[k] || (at[before] == at[k] && !(against && against[k]))) break;
+            order[place] = before;
+            place--;
+        }
+        order[place] = k;
+    }
 }
 
 // Two texts of words where the second spells out the first, or the first the second: each row of the
@@ -758,20 +915,26 @@ static CGFloat layPair(NSArray<SGKaraokeWord *> **leadRun, UIFont *leadFont, NSA
         while (i + 1 < leads && lead[i + 1].start <= under[j].start) i++;
         matched[j] = i;
     }
+    NSMutableString *text = [NSMutableString string];
+    for (SGKaraokeWord *word in lead) [text appendString:word.text];
+    BOOL rightToLeft = SGKaraokeReadsRightToLeft(text), *leadAgainst = wordsAgainst(lead, rightToLeft), *underAgainst = wordsAgainst(under, rightToLeft);
+    NSUInteger *order = calloc(unders + 1, sizeof(NSUInteger));
+    CGFloat *at = calloc(unders + 1, sizeof(CGFloat));
     CGFloat leadRow = ceil(leadFont.lineHeight) - kRowTighten, leadHigh = ceil(leadFont.lineHeight);
     CGFloat underRow = ceil(underFont.lineHeight) - kRowTighten, underHigh = ceil(underFont.lineHeight);
-    CGFloat space = ceil([@" " sizeWithAttributes:@{NSFontAttributeName: underFont}].width);
+    CGFloat space = spaceIn(underFont);
     CGFloat y = top, bottom = top;
     NSUInteger j = 0;
     for (NSUInteger r = 0; r < rows; r++) {
-        BOOL opened = NO;
+        NSUInteger opens = leads, held = 0;
         for (NSUInteger i = 0; i < leads; i++) {
             if (places[i].row != r) continue;
-            if (!opened) y += roomOver(places, i, leads, leadRead, leadFont);
-            opened = YES;
+            if (!held) y += roomOver(places, i, leads, leadRead, leadFont);
+            if (!held++) opens = i;
             rects[i] = CGRectMake(places[i].x, y, places[i].width, leadHigh);
             groups[i] = r;
         }
+        if (leadAgainst) turnRuns(leadAgainst + opens, rects + opens, groups + opens, held);
         bottom = y + leadHigh;
         // Under the row, each word at the start of its own, pushed along past the one before it, and the
         // pieces of one word flush together, the way the row above has them. A row spelled out wider than
@@ -782,25 +945,29 @@ static CGFloat layPair(NSArray<SGKaraokeWord *> **leadRun, UIFont *leadFont, NSA
         CGFloat room = [underRead intersectsIndexesInRange:NSMakeRange(from, until - from)] ? readingRoom(underFont) : 0;
         CGFloat underTop = y + leadHigh - kPairTighten + room, reached = 0;
         BOOL fits = YES;
-        for (NSUInteger k = from; k < until && fits; k++) {
-            BOOL flush = k > from && under[k].joined;
-            CGFloat x = flush ? reached : MAX(places[matched[k]].x, reached + (reached > 0 ? space : 0));
+        orderUnder(under, from, until, matched, rects, underAgainst, order, at);
+        for (NSUInteger place = from; place < until && fits; place++) {
+            NSUInteger k = order[place];
+            // The next piece of the word before it, which a word read against the line has the other way round.
+            BOOL flush = place > from && ((order[place - 1] + 1 == k && under[k].joined) || (order[place - 1] == k + 1 && under[k + 1].joined));
+            CGFloat x = flush ? reached : MAX(at[k], reached + (reached > 0 ? space : 0));
             rects[leads + k] = CGRectMake(x, underTop, places[leads + k].width, underHigh);
             reached = x + places[leads + k].width;
             fits = reached <= width;
         }
         NSUInteger subRow = 0;
         if (!fits) {
-            reached = 0;
+            // The run was set as one for its sweep; here the words under this row are set in rows of their own.
+            subRow = breakRows(under, places + leads, from, until, space, width, 0) - 1;
             for (NSUInteger k = from; k < until; k++) {
-                CGFloat wide = places[leads + k].width, lead = reached > 0 && !under[k].joined ? space : 0;
-                if (reached > 0 && wraps(under, places + leads, k, until, reached + lead, width)) {
-                    subRow++;
-                    reached = lead = 0;
-                }
-                rects[leads + k] = CGRectMake(reached + lead, underTop + subRow * (underRow + room), wide, underHigh);
-                reached += lead + wide;
+                NSUInteger row = places[leads + k].row;
+                BOOL first = k == from || row != places[leads + k - 1].row;
+                CGFloat x = first ? 0 : reached + (under[k].joined ? 0 : space);
+                rects[leads + k] = CGRectMake(x, underTop + row * (underRow + room), places[leads + k].width, underHigh);
+                reached = x + places[leads + k].width;
+                groups[leads + k] = row;   // to turn its runs by, before its group is the leading row's
             }
+            if (underAgainst) turnRuns(underAgainst + from, rects + leads + from, groups + leads + from, until - from);
         }
         for (NSUInteger k = from; k < until; k++) groups[leads + k] = r;
         j = until;
@@ -808,9 +975,7 @@ static CGFloat layPair(NSArray<SGKaraokeWord *> **leadRun, UIFont *leadFont, NSA
         if (any) bottom = underTop + subRow * (underRow + room) + underHigh;
         y = any ? bottom + kPairGap : y + leadRow;
     }
-    NSMutableString *text = [NSMutableString string];
-    for (SGKaraokeWord *word in lead) [text appendString:word.text];
-    settle(rects, groups, count, rows, width, SGKaraokeReadsRightToLeft(text), right);
+    settle(rects, groups, count, rows, width, rightToLeft, right);
     *leadFrames = boxedFrames(rects, leads);
     *underFrames = boxedFrames(rects + leads, unders);
     *leadOffsets = offsetsOf(places, leads);
@@ -819,6 +984,10 @@ static CGFloat layPair(NSArray<SGKaraokeWord *> **leadRun, UIFont *leadFont, NSA
     free(rects);
     free(groups);
     free(matched);
+    free(leadAgainst);
+    free(underAgainst);
+    free(order);
+    free(at);
     return bottom;
 }
 
@@ -827,6 +996,49 @@ static CGRect blockFrame(NSString *text, UIFont *font, CGFloat width, CGFloat to
     CGRect bounds = [text boundingRectWithSize:CGSizeMake(width, CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin
                                     attributes:@{NSFontAttributeName: font} context:nil];
     return CGRectMake(0, top, width, ceil(bounds.size.height));
+}
+
+// A text in the rows breakRows gives it, a line separator between them, which keeps it one paragraph and so in one direction.
+// The text as it is when it fits on a row, or has rows of its own or a word wider than one: a label wraps it then.
+static NSString *inRows(NSString *text, UIFont *font, CGFloat width) {
+    NSDictionary *attributes = @{NSFontAttributeName: font};
+    if ([text sizeWithAttributes:attributes].width <= width || [text rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound) return text;
+    // The places a row can break, in any script.
+    NSMutableArray<SGKaraokeWord *> *words = [NSMutableArray array];
+    CFStringTokenizerRef tokenizer = CFStringTokenizerCreate(NULL, (__bridge CFStringRef)text, CFRangeMake(0, (CFIndex)text.length), kCFStringTokenizerUnitLineBreak, NULL);
+    BOOL joined = NO;
+    while (CFStringTokenizerAdvanceToNextToken(tokenizer) != kCFStringTokenizerTokenNone) {
+        CFRange at = CFStringTokenizerGetCurrentTokenRange(tokenizer);
+        NSString *piece = [text substringWithRange:NSMakeRange((NSUInteger)at.location, (NSUInteger)at.length)];
+        NSString *said = [piece stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if (said.length) {
+            SGKaraokeWord *word = [SGKaraokeWord new];
+            word.text = said;
+            word.joined = joined;
+            [words addObject:word];
+        }
+        joined = said.length && [piece hasSuffix:said];
+    }
+    CFRelease(tokenizer);
+    SGKaraokePlace *places = calloc(words.count + 1, sizeof(SGKaraokePlace));
+    BOOL fits = YES;
+    for (NSUInteger i = 0; i < words.count; i++) {
+        places[i].width = ceil([words[i].text sizeWithAttributes:attributes].width);
+        fits = fits && places[i].width <= width;
+    }
+    NSMutableString *rows = nil;
+    if (fits && words.count) {
+        breakRows(words, places, 0, words.count, spaceIn(font), width, 0);
+        rows = [NSMutableString string];
+        for (NSUInteger i = 0; i < words.count; i++) {
+            if (i) [rows appendString:places[i].row != places[i - 1].row ? @"\u2028" : words[i].joined ? @"" : @" "];
+            [rows appendString:words[i].text];
+        }
+    }
+    free(places);
+    // A label can also break inside a word, after a hyphen, and is left to where that saves a row.
+    if (rows && blockFrame(rows, font, width, 0).size.height > blockFrame(text, font, width, 0).size.height) return text;
+    return rows ?: text;
 }
 
 // The texts a line has, in the style's order, the lyrics and their pronunciation set as a pair where
@@ -868,7 +1080,8 @@ static SGKaraokeLayout *layOut(SGKaraokeLine *line, CGFloat width, SGKaraokeStyl
         SGKaraokeText text = parts[p].integerValue;
         if (p > 0) y += kPartGap;
         if (text == SGKaraokeTextTranslation) {
-            layout.translation = blockFrame(translation, style.translation, width, y);
+            layout.translationRows = inRows(translation, style.translation, width);
+            layout.translation = blockFrame(layout.translationRows, style.translation, width, y);
             y = CGRectGetMaxY(layout.translation);
             continue;
         }
@@ -897,7 +1110,8 @@ static SGKaraokeLayout *layOut(SGKaraokeLine *line, CGFloat width, SGKaraokeStyl
             }
         }
         if (lyrics && layout.romanisedText.length) {
-            layout.romanised = blockFrame(layout.romanisedText, style.romanised, width, y + kPartGap);
+            layout.romanisedRows = inRows(layout.romanisedText, style.romanised, width);
+            layout.romanised = blockFrame(layout.romanisedRows, style.romanised, width, y + kPartGap);
             y = CGRectGetMaxY(layout.romanised);
         }
         if (lyrics && right < 0 && activeLine.backing.words.count) {
@@ -1125,8 +1339,8 @@ static double wholeFrom(SGKaraokeLine *run, BOOL sweepsEstimates) {
     _words = [sung.words ?: @[] arrayByAddingObjectsFromArray:spoken.words ?: @[]];
     _lyricWords = sung.words;
 
-    if (!CGRectIsNull(layout.translation)) _translation = [self asideAt:layout.translation font:style.translation text:activeLine.translation];
-    if (!CGRectIsNull(layout.romanised)) _romanised = [self asideAt:layout.romanised font:style.romanised text:layout.romanisedText];
+    if (!CGRectIsNull(layout.translation)) _translation = [self asideAt:layout.translation font:style.translation text:layout.translationRows];
+    if (!CGRectIsNull(layout.romanised)) _romanised = [self asideAt:layout.romanised font:style.romanised text:layout.romanisedRows];
     if (layout.backingTop > 0) {
         _backing = [[SGKaraokeLineView alloc] initWithLine:activeLine.backing ?: line.backing width:width style:style.backing under:self blurred:NO
                                             sweepsEstimates:sweepsEstimates];
@@ -1139,8 +1353,8 @@ static double wholeFrom(SGKaraokeLine *run, BOOL sweepsEstimates) {
         [self addSubview:_backing];
     }
     NSMutableArray<NSString *> *asides = [NSMutableArray array];
-    if (_translation.text.length) [asides addObject:_translation.text];
-    if (_romanised.text.length) [asides addObject:_romanised.text];
+    if (_translation.text.length) [asides addObject:activeLine.translation];
+    if (_romanised.text.length) [asides addObject:layout.romanisedText];
     if (layout.spokenFrames.count && line.pronunciation && !style.romanisedReplace) [asides addObject:SGKaraokeLineText(line.pronunciation) ?: @""];
     if (activeLine.backing) [asides addObject:SGKaraokeLineText(activeLine.backing) ?: @""];
     self.accessibilityValue = [asides componentsJoinedByString:@". "];
@@ -1181,6 +1395,10 @@ static double wholeFrom(SGKaraokeLine *run, BOOL sweepsEstimates) {
     _blur = blur;
     if (!self.layer.filters) return;
     [self.layer setValue:@(blur) forKeyPath:kBlurPath];
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        [self.layer removeAnimationForKey:@"blur"];
+        return;
+    }
     CABasicAnimation *ease = [CABasicAnimation animationWithKeyPath:kBlurPath];
     ease.fromValue = @(from);
     ease.toValue = @(blur);
@@ -1220,7 +1438,7 @@ static double wholeFrom(SGKaraokeLine *run, BOOL sweepsEstimates) {
             [word.layer removeAllAnimations];
             [word.lit.layer removeAllAnimations];
             word.lit.alpha = 1;
-            word.lit.hidden = NO;
+            if (word.whole) word.lit.hidden = NO;
             [word fillTo:word.whole ? CGFLOAT_MAX : -CGFLOAT_MAX];
             [word settle];
             if (word.whole) [whole addObject:word];

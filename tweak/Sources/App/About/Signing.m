@@ -80,6 +80,15 @@ static void showFix(void) {
     }];
 }
 
+// At launch, once the screen is free: a sheet presented from an alert of Spotify's goes with it. After `tries` seconds
+// the next launch has it, and the row says it meanwhile.
+static void showFixWhenClear(NSInteger tries) {
+    // The welcome tour has the screen; it shows the fix when it goes.
+    if (SGOnboardingShowing()) sg_fixPending = YES;
+    else if (!SGIsAlertController(SGTopController())) showFix();
+    else if (tries > 0) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ showFixWhenClear(tries - 1); });
+}
+
 SGModRow *SGSigningWarningRow(void) {
     if (SGSigningOpensFromLockScreen()) return nil;
     return SGWarningRow(@"The lock screen cannot open Spotify",
@@ -103,11 +112,7 @@ void SGCheckSigningOnce(void) {
                                                                        queue:nil
                                                                   usingBlock:^(NSNotification *note) {
         [NSNotificationCenter.defaultCenter removeObserver:token];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            // The welcome tour has the screen; it shows the fix when it goes.
-            if (SGOnboardingShowing()) sg_fixPending = YES;
-            else showFix();
-        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ showFixWhenClear(20); });
     }];
 }
 
@@ -150,20 +155,17 @@ BOOL SGSigningWeekLong(void) {
     return created && expires && [expires timeIntervalSinceDate:created] < 8 * 24 * 60 * 60;
 }
 
-// The row's value has little room, so it is the day; a week-long profile, which runs out at an hour of
-// a day this week, gives the hour under the title.
+// The day; a week-long profile, which runs out at an hour of a day this week, has the hour after it.
 SGModRow *SGSigningExpiryRow(void) {
     NSDate *expires = expiry();
     if (!expires) return nil;
     BOOL week = SGSigningWeekLong();
     NSDateFormatter *day = [NSDateFormatter new];
-    if (week) [day setLocalizedDateFormatFromTemplate:@"EEEMMMd"];   // "Mon, Oct 12"
+    if (week) [day setLocalizedDateFormatFromTemplate:@"EEEMMMdjmm"];   // "Mon, Oct 12 at 2:32 PM"
     else day.dateStyle = NSDateFormatterMediumStyle;                 // "Oct 6, 2027"
     NSString *value = [day stringFromDate:expires];
     SGModRow *row = SGStatRow(@"Signed until", ^NSString *{ return value; });
-    if (week) row.subtitle = [NSString stringWithFormat:SGL(@"At %@. A free Apple ID signs for 7 days."),
-                              [NSDateFormatter localizedStringFromDate:expires dateStyle:NSDateFormatterNoStyle
-                                                             timeStyle:NSDateFormatterShortStyle]];
+    if (week) row.subtitle = @"A free Apple ID signs for 7 days.";
     return row;
 }
 

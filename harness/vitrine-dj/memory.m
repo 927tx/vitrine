@@ -22,10 +22,18 @@ static SGDJSource *made(NSString *uri, SGDJKind kind, SGDJAbout about, NSString 
     return source;
 }
 
+static SGDJSource *fitting(NSString *name) {
+    SGDJSource *source = made(@"m", SGDJKindMix, SGDJAboutMood, name, nil);
+    source.fits = YES;
+    return source;
+}
+
 static void reasons(void) {
     printf("Why a set was picked:\n");
     NSArray *cases = @[
         @[made(SGDJMostPlayed, SGDJKindFamiliar, SGDJAboutNothing, nil, nil), @NO, @"Songs you played the most lately"],
+        @[made(SGDJThrowback, SGDJKindFamiliar, SGDJAboutNothing, nil, nil), @NO, @"Songs you used to play a lot"],
+        @[made(SGDJLiked, SGDJKindFamiliar, SGDJAboutNothing, nil, nil), @NO, @"From your Liked Songs"],
         @[made(@"r", SGDJKindRadio, SGDJAboutNothing, nil, @"Queen"), @NO, @"More like Queen"],
         @[made(@"r", SGDJKindRadio, SGDJAboutNothing, nil, @"{song}"), @NO, @"More like {song}"],
         @[made(@"r", SGDJKindRadio, SGDJAboutNothing, nil, nil), @NO, @"More like a song you know"],
@@ -35,6 +43,8 @@ static void reasons(void) {
         @[made(@"p", SGDJKindPopular, SGDJAboutNothing, @"Mega Hit Mix", nil), @NO, @"Popular songs"],
         @[made(@"d", SGDJKindMix, SGDJAboutDecade, @"2000s Mix", nil), @NO, @"The 2000s, made for you"],
         @[made(@"g", SGDJKindMix, SGDJAboutGenre, @"Rock Mix", nil), @NO, @"Rock, made for you"],
+        @[fitting(@"Evening Mix"), @NO, @"Evening, made for you"],
+        @[fitting(@"Gentle Quiet Morning Mix"), @NO, @"Picked for right now"],
         @[made(@"a", SGDJKindMix, SGDJAboutArtist, @"Queen Mix", nil), @NO, @"More like Queen"],
         @[made(@"u", SGDJKindMix, SGDJAboutDaily, @"Daily Mix 3", nil), @NO, @"Close to what you usually play"],
         @[made(SGDJRequested, SGDJKindNow, SGDJAboutNothing, @"rainy day jazz", nil), @YES, @"You asked for rainy day jazz"],
@@ -45,6 +55,8 @@ static void reasons(void) {
         NSString *reason = SGDJFilled(SGDJReason(one[0], [one[1] boolValue], names), names);
         CHECK([reason isEqualToString:one[2]], "%s", reason.UTF8String);
     }
+    NSMutableDictionary *names = [NSMutableDictionary dictionary];
+    CHECK(SGDJFactsOf(fitting(@"Gentle Quiet Morning Mix"), NO, @"s", nil, 2026, names) == SGDJFactMoment && SGDJFactsOf(fitting(@"Evening Mix"), NO, @"s", nil, 2026, names) == (SGDJFactMoment | SGDJFactMood), "a set that fits the moment says so");
 }
 
 static void lines(void) {
@@ -57,7 +69,7 @@ static void lines(void) {
         BOOL again = NO, nothing = NO;
         for (int set = 0; set < 300; set++) {
             NSMutableArray *words = [NSMutableArray array];
-            NSString *lead = SGDJLeadLine(set % 2 ? SGDJLeadGreeting : SGDJLeadRequest, SGDJSaidLines(said), ^{ return drand48(); });
+            NSString *lead = SGDJLeadLine(set % 2 ? SGDJLeadGreeting : SGDJLeadRequest, NO, SGDJSaidLines(said), ^{ return drand48(); });
             if (lead) { [words addObject:lead]; said = SGDJSaidAlso(said, @[lead]); }
             NSArray *lines = SGDJIntroduction(facts[kind], SGDJSaidLines(said), ^{ return drand48(); });
             nothing |= !lines.count;
@@ -138,6 +150,21 @@ static void taps(void) {
     SGDJSet *back = SGDJSetsIn(relaunched(SGDJKeptOf(@[set])))[0];
     CHECK([back.songs isEqual:set.songs] && [back.source.uri isEqualToString:@"radio"] && back.source.kind == SGDJKindRadio && [back.source.from isEqualToString:@"mix"] && back.began == 5 && [SGDJFilled(back.reason, back.names) isEqualToString:@"More like Queen"],
           "a set and its reason survive a relaunch");
+
+    set.source.named = @[set.songs[0], @"else"];
+    CHECK([SGDJSetsIn(relaunched(SGDJKeptOf(@[set])))[0].source.named isEqual:@[set.songs[0]]], "and which of its songs was asked for by name");
+
+    SGDJSource *asked = [SGDJSource source:SGDJRequested kind:SGDJKindNow];
+    asked.tracks = @[@"a", @"b", @"c", @"d"]; asked.name = @"rain"; asked.ordered = YES; asked.following = @[@"spotify:station:album:x"];
+    NSDictionary *request = relaunched(@[SGDJRequestKept(asked, [NSSet setWithObjects:@"a", @"b", nil], nil, @"Abba", @"me", 1000)])[0];
+    SGDJSource *later = SGDJRequestIn(request);
+    CHECK([later.tracks isEqual:(@[@"c", @"d"])] && [later.name isEqual:@"rain"] && later.ordered && [later.named isEqual:later.tracks] && !later.near && [later.following isEqual:asked.following] && [request[@"without"] isEqual:@"Abba"], "a request survives a relaunch, without the songs it has brought");
+    CHECK(SGDJRequestStands(request, @"me", 1000 + 3600) && !SGDJRequestStands(request, @"me", 1000 + 7 * 3600) && !SGDJRequestStands(request, @"other", 1001) && !SGDJRequestStands(request, @"me", 900) && !SGDJRequestStands(nil, @"me", 1),
+          "for the evening, and for the account that asked");
+    NSDictionary *kind = SGDJRequestKept(nil, nil, @(SGDJKindNew), nil, @"me", 1000);
+    CHECK([kind[@"kind"] isEqual:@(SGDJKindNew)] && !SGDJRequestIn(kind) && !SGDJRequestKept(nil, nil, nil, nil, @"me", 1) && !SGDJRequestKept(asked, nil, nil, nil, nil, 1), "one for something new does too, and nothing is kept when nothing was asked for");
+    NSDictionary *without = relaunched(@[SGDJRequestKept(nil, nil, nil, @"Abba", @"me", 1000) ?: @{}])[0];
+    CHECK([without[@"without"] isEqual:@"Abba"] && !without[@"kind"] && !SGDJRequestIn(without) && SGDJRequestStands(without, @"me", 1001), "and so does one that only leaves an artist out");
 }
 
 static double at(NSString *time) {

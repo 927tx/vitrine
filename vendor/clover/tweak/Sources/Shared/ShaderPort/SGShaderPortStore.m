@@ -2,6 +2,7 @@
 // Plain Foundation; no Metal here, so the settings page can list files the engine never compiled.
 #import "SGShaderPort.h"
 #import <CommonCrypto/CommonDigest.h>
+#import <stdatomic.h>
 #import "Core/SGCore.h"
 
 @implementation SGPortShaderParam
@@ -11,7 +12,9 @@
 @implementation SGShaderPortFeed
 @end
 
-static NSArray<SGPortShader *> *sg_library;
+static NSArray<SGPortShader *> *sg_library; // main thread only, nil until the files were read
+static atomic_ulong sg_imports;
+NSUInteger SGShaderPortImports(void) { return atomic_load(&sg_imports); }
 NSNotificationName const SGShaderPortDidChangeNotification = @"SGShaderPortDidChange";
 NSNotificationName const SGShaderPortPaletteReadyNotification = @"SGShaderPortPaletteReady";
 NSNotificationName const SGShaderPortArtworkReadyNotification = @"SGShaderPortArtworkReady";
@@ -51,7 +54,7 @@ NSString *SGShaderPortImportDir(void) {
     });
     NSError *error = nil;
     if (![NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:&error])
-        SGLog(@"shader port: cannot create import folder: %@", error);
+        SGLog(@"shader port: cannot create import folder: %@ %ld", error.domain, (long)error.code);
     return dir;
 }
 
@@ -213,8 +216,12 @@ SGPortShader *SGShaderPortRead(NSURL *url, SGShaderPortSpot folderSpot) {
             NSString *packageID = [body[@"id"] description];
             if (![packageID.lastPathComponent isEqual:packageID] || [packageID hasPrefix:@"."]) packageID = stem;
             NSMutableArray *roots = [NSMutableArray arrayWithObject:folder];
+            // The images that came with this shader in a pack, for a newer file of it imported by itself.
+            if ([shader.identifier hasPrefix:@"workshop:"])
+                [roots addObject:[[NSURL fileURLWithPath:SGShaderPortImportDir() isDirectory:YES] URLByAppendingPathComponent:
+                    [@"CloverPackages" stringByAppendingPathComponent:SGShaderPortFileName(shader, @"x.json").stringByDeletingPathExtension]]];
 #if TARGET_OS_IOS
-            [roots insertObject:[NSURL fileURLWithPath:[SGShaderPortImportDir() stringByAppendingPathComponent:@"Player"]] atIndex:0];
+            [roots addObject:[NSURL fileURLWithPath:[SGShaderPortImportDir() stringByAppendingPathComponent:@"Player"]]];
 #endif
             for (NSURL *base in roots) {
                 for (NSString *dir in @[packageID,stem,@""]) {
@@ -230,8 +237,6 @@ SGPortShader *SGShaderPortRead(NSURL *url, SGShaderPortSpot folderSpot) {
     }
     for (SGPortShaderParam *p in shader.params) {
         p.preference = [NSString stringWithFormat:@"spotifyglass.shaderport.param.%ld.%@.%@", (long)shader.spot, shader.identifier, p.identifier];
-        NSNumber *saved = [NSUserDefaults.standardUserDefaults objectForKey:p.preference];
-        if ([saved isKindOfClass:NSNumber.class]) p.value = fminf(p.maximum, fmaxf(p.minimum, saved.floatValue));
     }
 
     // A shader with no entry point is kept but marked, so the picker can say why it will not run.
@@ -279,11 +284,19 @@ static SGPortShader *lyricsCard(void) {
     return card;
 }
 
+NSString *SGShaderPortLogName(SGPortShader *shader) {
+    return [shader.identifier hasPrefix:@"builtin:"] ? shader.identifier : @"an imported shader";
+}
+
+NSString *SGShaderPortLogProblem(NSString *problem) {
+    return [problem hasPrefix:@"Cannot decode "] ? @"one of its images cannot be decoded" : problem;
+}
+
 static NSArray<NSURL *> *contents(NSURL *folder) {
     NSError *error = nil;
     NSArray *items = [NSFileManager.defaultManager contentsOfDirectoryAtURL:folder includingPropertiesForKeys:nil
         options:NSDirectoryEnumerationSkipsHiddenFiles error:&error];
-    if (!items) SGLog(@"shader port: cannot scan %@: %@", folder.lastPathComponent, error);
+    if (!items) SGLog(@"shader port: cannot scan a shader folder: %@ %ld", error.domain, (long)error.code);
     return items;
 }
 
@@ -291,7 +304,7 @@ static void collect(NSURL *folder, BOOL root, NSMutableDictionary *byID) {
     if (!folder || ![NSFileManager.defaultManager fileExistsAtPath:folder.path]) return;
     for (NSURL *item in [contents(folder) sortedArrayUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
         return [a.lastPathComponent compare:b.lastPathComponent];
-    }]) {
+    }]) @autoreleasepool {
         if (item.hasDirectoryPath) {
             if (root && ![item.lastPathComponent isEqual:@"Fonts"]) collect(item, NO, byID);
             continue;
@@ -305,7 +318,7 @@ static void collect(NSURL *folder, BOOL root, NSMutableDictionary *byID) {
     }
 }
 
-static void scan(void) {
+static NSArray<SGPortShader *> *scan(void) {
     NSMutableDictionary *byID = [NSMutableDictionary dictionary];
     NSString *dir = SGShaderPortImportDir();
     collect([NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"ChromaShaders"], YES, byID);
@@ -315,17 +328,56 @@ static void scan(void) {
         return [a.name localizedStandardCompare:b.name];
     }];
     SGLog(@"shader port: %lu imported in %@", (unsigned long)library.count, dir);
-    sg_library = [@[prism(SGShaderPortSpotPlayer), prism(SGShaderPortSpotTabBar),
+    return [@[prism(SGShaderPortSpotPlayer), prism(SGShaderPortSpotTabBar),
                     prism(SGShaderPortSpotLyrics), prism(SGShaderPortSpotLockScreen), lyricsCard()] arrayByAddingObjectsFromArray:library];
 }
 
-void SGShaderPortReloadLibrary(void) {
-    scan();
-    SGShaderPortChanged();
+// A slider can move while the files are read, so the saved values are taken when the library changes.
+static void takeSavedValues(NSArray<SGPortShader *> *library) {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    for (SGPortShader *shader in library) for (SGPortShaderParam *p in shader.params) {
+        NSNumber *saved = [defaults objectForKey:p.preference];
+        if ([saved isKindOfClass:NSNumber.class]) p.value = fminf(p.maximum, fmaxf(p.minimum, saved.floatValue));
+    }
+}
+
+void SGShaderPortReloadLibraryFromWorker(void) {
+    // One reading at a time, so an older one cannot replace a newer one.
+    static dispatch_queue_t reading;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ reading = dispatch_queue_create("shaders.library", DISPATCH_QUEUE_SERIAL); });
+    dispatch_sync(reading, ^{ @autoreleasepool {
+        NSArray<SGPortShader *> *library = scan();
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            takeSavedValues(library);
+            sg_library = library;
+            atomic_fetch_add(&sg_imports, 1);
+            SGShaderPortChanged();
+        });
+    }});
+}
+
+void SGShaderPortPreloadLibrary(void) {
+    static BOOL started;
+    if (started || sg_library) return;
+    started = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ SGShaderPortReloadLibraryFromWorker(); });
+}
+
+NSString *SGShaderPortFileName(SGPortShader *shader, NSString *original) {
+    // Workshop downloads often share a filename (e.g. shader.json).
+    if (![shader.identifier hasPrefix:@"workshop:"] && !shader.lockStyle) return original;
+    NSString *digest = SGPortCardDigest([shader.identifier dataUsingEncoding:NSUTF8StringEncoding]);
+    return [NSString stringWithFormat:@"%ld-%@.%@", (long)shader.spot, [digest substringToIndex:32], original.pathExtension.lowercaseString];
+}
+
+NSArray<NSURL *> *SGShaderPortFontFolders(void) {
+    return @[[[NSURL fileURLWithPath:SGShaderPortImportDir() isDirectory:YES] URLByAppendingPathComponent:@"Fonts" isDirectory:YES],
+             [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"ChromaShaders/Fonts" isDirectory:YES]];
 }
 
 NSArray<SGPortShader *> *SGShaderPortLibrary(void) {
-    if (!sg_library) scan();
+    SGShaderPortPreloadLibrary();
     return sg_library ?: @[];
 }
 
@@ -362,6 +414,7 @@ NSString *SGShaderPortPickName(SGShaderPortSpot spot) {
     if ([picked isEqualToString:@"off"]) return @"Off";
     for (SGPortShader *shader in SGShaderPortLibrary())
         if (shader.spot == spot && [shader.identifier isEqualToString:picked]) return shader.name;
+    if (!sg_library) return @"";
     return [picked stringByAppendingString:@" (missing)"];
 }
 

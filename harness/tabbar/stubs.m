@@ -8,10 +8,16 @@
 #import "Redesigned/Pages/Pages.h"
 #import "Redesigned/Player/Player.h"
 #import "Shared/Gestures/TapActions.h"
+#import "Shared/Haptics/Haptics.h"
 #import "Shared/Player/PlayerEvents.h"
 #import "Shared/Player/PlayerState.h"
 
 UIColor *SGRAccentColor(void) { return nil; }
+NSInteger SGRAccentRGB(void) { return 0x37F200; }
+// Settings/SGModPage.m's.
+UIColor *SGColorRGB(NSInteger rgb) {
+    return [UIColor colorWithRed:((rgb >> 16) & 0xFF) / 255.0 green:((rgb >> 8) & 0xFF) / 255.0 blue:(rgb & 0xFF) / 255.0 alpha:1];
+}
 __weak UIView *sgr_nowPlayingRoot = nil;
 NSHashTable<UIView *> *sgr_nowPlayingPainted = nil;
 __weak UIView *sgr_lyricsPageRoot = nil;
@@ -50,6 +56,8 @@ NSString *const SGPlayerTransitionEndedNotification = @"spotifyglass.playerTrans
 void SGRRefreshTabBar(void) {}
 // TabBarLegacy.x, the bar below iOS 26 with Legacy Liquid Glass: the harness drives the bar main has, so it is off.
 BOOL SGRLegacyTabBarOn(void) { return NO; }
+BOOL SGRSystemTabBarOn(void) { return NO; }   // only an iPhone Duo has that bar
+UIImage *SGRSystemTabGlyph(NSString *ident, BOOL active) { return nil; }
 BOOL SGRLegacyTabBarMinimized(void) { return NO; }
 void SGRLegacyApplyTabBarMinimized(BOOL minimized, BOOL animated) {}
 CGRect SGRLegacyTabBarInlineSlot(UIView *host, CGFloat height) { return CGRectNull; }
@@ -68,6 +76,9 @@ Class SGRSwiftClass(NSString *module, NSString *name) {
 NSString *SGURIString(id uri) { return nil; }
 void SGAddPlayerStateObserver(id<SGPlayerStateObserver> observer) {}
 SPTPlayerState *SGPlayerState(void) { return nil; }
+// The cover that moves on the bar (BarMotion.m) needs a song.
+void SGRBarMotionStart(void) {}
+void SGRBarMotionBarStyled(void) {}
 id SGPlayer(void) { return nil; }
 CFTimeInterval SGPlayerTransitionEnds(void) { return 0; }
 BOOL SGPlayerIsOpen(void) { return NO; }
@@ -87,6 +98,7 @@ BOOL SGRWatchLayout(UIView *view, void (^laidOut)(UIView *view)) { return NO; }
 // The rest of the legacy bar, reached only behind SGRLegacyTabBarOn().
 BOOL SGRLegacyNowPlayingHeld(void) { return NO; }
 CGRect SGRLegacyTabBarGlassRow(UIView *host) { return CGRectNull; }
+CGRect SGRLegacyTabBarMinimizedRow(UIView *host) { return CGRectNull; }
 CGRect SGRLegacyTabBarExpandedGlassRow(UIView *host) { return CGRectNull; }
 BOOL SGRLegacyTabBarSearchMode(void) { return NO; }
 UIView *SGRLegacyBrowseSearchField(void) { return nil; }
@@ -102,6 +114,7 @@ CGFloat SGRLegacyTabBarMinimumHeight(UIView *stockBar) { return 0; }
 // Theme/: the Standard app look.
 @class SGRLook;
 SGRLook *SGRLookNow(void) { return nil; }
+NSInteger SGRGlassStyle(void) { return 0; }
 void SGRLookDressTabBar(UITabBar *bar, UIView *platter, UITabBarItem *chosen) {}
 void SGRLookDressCard(UIView *glass, UIView *bar, CGFloat radius) {}
 UIFont *SGRLookFont(UIFont *font) { return font; }
@@ -119,3 +132,17 @@ void SGPlayerBarMoved(void) {}
 
 // Kit/SGRSideways.m: the app does not turn on its side, as by default.
 BOOL SGRSideways(UIView *view) { return NO; }
+BOOL SGRWideBothWays(CGSize size) { return MIN(size.width, size.height) > 500; }
+
+// The Taptic Engine: how often a tab's tap was played (the `feel` launch word). TabHaptics.m and NavbarTap.m are the tweak's.
+NSInteger sgHarnessTabTaps = 0;
+void SGPlayFeedback(SGFeedback feedback) { if (feedback == SGFeedbackTab) sgHarnessTabTaps++; }
+// A tab of the mod's own (Navbar.x), only as far as its class name.
+@interface SGRTabItemView : UIControl
+@end
+@implementation SGRTabItemView
+@end
+
+// NowPlayingBar/BarConnect.x: the mock card has no device or Like button to hide.
+void SGRBarHideButtons(UIView *bar) {}
+BOOL SGRBarHidesButton(UIView *item) { return NO; }

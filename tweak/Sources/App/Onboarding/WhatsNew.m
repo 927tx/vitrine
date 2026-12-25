@@ -58,7 +58,7 @@ static UILabel *label(NSString *text, UIFontTextStyle style, UIFontWeight weight
 
 - (UIView *)rowFor:(SGUpdateChange *)change {
     UIImageView *icon = SGSymbolView(symbolFor(change.kind), 20, UIImageSymbolWeightSemibold, 30);
-    icon.tintColor = SGGreen();
+    icon.tintColor = SGAccentMark();
     // Commit titles start in lower case; a sentence on a sheet does not.
     NSString *line = change.text.length ? [[change.text substringToIndex:1].uppercaseString stringByAppendingString:[change.text substringFromIndex:1]] : @"";
     UILabel *text = label(line, UIFontTextStyleBody, UIFontWeightRegular, UIColor.whiteColor);
@@ -160,5 +160,6 @@ void SGShowWhatsNew(void) {
     }
     SGWhatsNewController *sheet = [SGWhatsNewController new];
     sg_sheet = sheet;
+    SGPresentDark(sheet);
     [top presentViewController:sheet animated:YES completion:nil];
 }

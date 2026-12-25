@@ -16,12 +16,15 @@
 #import <objc/runtime.h>
 #import "Redesigned/ContextMenu/ContextMenu.h"
 #import "Shared/LyricsSources/LyricsSources.h"
+#import "Shared/Player/PodcastChapters.h"
+#import "Shared/Player/SleepTimer.h"
 
 // The album footer is exercised by harness/album-queue and the Spotify simulator test. These
 // player-menu fixtures do not provide an album page or the shared album footer.
 void SGAlbumQueueInstall(UIViewController *menu) {}
 void SGBatchTranslationInstall(UIViewController *menu) {}
 void SGSongBlockInstall(UIViewController *menu) {}
+void SGStatsMenuInstall(UIViewController *menu) {}
 BOOL SGIsAlertController(UIViewController *controller) { return [controller isKindOfClass:UIAlertController.class]; }
 void SGPlayerStylePanel(UIView *content) {}
 
@@ -59,8 +62,8 @@ static void waitFor(BOOL (^condition)(void), NSTimeInterval limit, dispatch_bloc
 
 static double sg_speed = 1;
 static float sg_pitch, sg_reverb;
-static BOOL sg_follows = YES, sg_animated;
-static NSInteger sg_background = 2;
+static BOOL sg_follows = YES;
+extern NSUInteger sg_customized;   // stubs.m
 double SGPlayerSpeed(void) { return sg_speed; }
 BOOL SGPlayerSpeedAllowed(void) { return YES; }
 void SGSetPlayerSpeed(double speed) { sg_speed = speed; NSLog(@"[harness] speed %.2f", speed); }
@@ -72,9 +75,6 @@ BOOL SGPlayerPitchFollowsSpeed(void) { return sg_follows; }
 void SGSetPlayerPitchFollowsSpeed(BOOL follows) { sg_follows = follows; }
 float SGPlayerReverb(void) { return sg_reverb; }
 void SGPlayerSetReverb(float amount) { sg_reverb = amount; }
-BOOL SGPlayerMenuOffersAnimatedArtwork(void) { return YES; }
-BOOL SGPlayerMenuAnimatedArtwork(void) { return sg_animated; }
-void SGPlayerMenuSetAnimatedArtwork(BOOL on) { sg_animated = on; NSLog(@"[harness] animated artwork %d", on); }
 static NSUInteger sg_marked;
 void SGPlayerMenuMarkPlayers(void) { sg_marked++; }
 // Lyrics Source (LyricsSources.m, LyricsPick.m): every source off, so the menu offers no Lyrics Source, and the
@@ -86,7 +86,7 @@ SGLyricsProvider *SGLyricsProviderFor(NSString *key) { return nil; }
 NSString *SGLyricsCreditFor(NSString *trackID) { return nil; }
 // The lyrics source picker's offers and timing (PlayerMenu.m's Lyrics Source row), and its panel: none here.
 SGKaraokeTiming SGKaraokeLinesTiming(NSArray<SGKaraokeLine *> *lines) { return SGKaraokeTimingNone; }
-// Lyrics timing (PlayerMenu.m): no lines, so the menu offers no Lyrics timing.
+// Lyrics Timing (PlayerMenu.m): no lines, so the menu offers no Lyrics Timing.
 NSArray<SGKaraokeLine *> *SGKaraokeLinesForTrack(NSString *trackID) { return nil; }
 NSInteger SGLyricsTrackOffsetMs(NSString *trackID) { return 0; }
 void SGLyricsSetTrackOffsetMs(NSString *trackID, NSInteger ms) {}
@@ -97,13 +97,56 @@ NSString *SGLyricsChosenSource(NSString *trackID) { return nil; }
 NSDictionary<NSString *, SGLyricsResult *> *SGLyricsOffersSoFar(NSString *trackID, NSArray<NSString *> **asking) { return @{}; }
 void SGLyricsChooseSource(NSString *trackID, NSString *key) {}
 void SGLyricsChooseAutomatic(NSString *trackID) {}
-// The player's background (Redesigned/Player/Player.h's SGRPlayerBackgroundKind): Fluid, so the menu offers
-// Animated and the Visualizer; Show Animated Artwork switches it on.
-NSInteger SGRPlayerBackground(void) { return sg_background; }
-void SGRPlayerMenuSetBackground(NSInteger kind) { sg_background = kind; SGPlayerMenuSetAnimatedArtwork(kind == 3); }
-@class SPTPlayerState;
-SPTPlayerState *SGPlayerState(void) { return nil; }
-NSString *SGURIString(id uri) { return nil; }
+// An episode playing in the chapter scenarios, whose chapters are asked for as the menu opens; nothing otherwise.
+static NSString *const kEpisode = @"spotify:episode:harness";
+static BOOL chapterRun(void) { return is(@"chapters") || is(@"nochapters"); }
+@interface SGHarnessTrack : NSObject
+@property (nonatomic, readonly) NSString *URI, *trackTitle;
+@end
+@implementation SGHarnessTrack
+- (NSString *)URI { return kEpisode; }
+- (NSString *)trackTitle { return nil; }
+@end
+@interface SGHarnessState : NSObject
+@property (nonatomic, readonly) SGHarnessTrack *track;
+@property (nonatomic, readonly) NSString *contextURI;
+@property (nonatomic, readonly) BOOL isPaused;
+@property (nonatomic, readonly) double position;
+@end
+@implementation SGHarnessState
+- (SGHarnessTrack *)track { return [SGHarnessTrack new]; }
+- (NSString *)contextURI { return @"spotify:show:harness"; }
+- (BOOL)isPaused { return NO; }
+- (double)position { return 10; }
+@end
+SPTPlayerState *SGPlayerState(void) { return chapterRun() ? (id)[SGHarnessState new] : nil; }
+id SGPlayer(void) { return nil; }
+id SGKaraokePlayer(void) { return nil; }
+NSInteger SGKaraokePositionMs(void) { return -1; }
+NSString *SGURIString(id uri) { return chapterRun() ? uri : nil; }
+
+NSNotificationName const SGPodcastChaptersDidLoadNotification = @"SGPodcastChaptersDidLoadNotification";
+@implementation SGPodcastChapter
+@end
+static BOOL sg_chaptersIn, sg_chaptersFailed;
+static NSUInteger sg_chaptersAsked;
+NSArray<SGPodcastChapter *> *SGPodcastChaptersForURI(NSString *episode) { return sg_chaptersIn ? @[[SGPodcastChapter new]] : nil; }
+BOOL SGPodcastChaptersFailedForURI(NSString *episode) { return sg_chaptersFailed; }
+SGPodcastChapter *SGPodcastChapterAt(SPTPlayerState *state, NSInteger ms) { return sg_chaptersIn ? [SGPodcastChapter new] : nil; }
+void SGPodcastChaptersPrefetch(NSString *episode) {
+    if (sg_chaptersAsked++) return;
+    after(3, ^{
+        if (is(@"chapters")) sg_chaptersIn = YES;
+        else sg_chaptersFailed = YES;
+        // Another string of the same episode, as the player gives.
+        [NSNotificationCenter.defaultCenter postNotificationName:SGPodcastChaptersDidLoadNotification object:[kEpisode mutableCopy]];
+    });
+}
+static SGSleepTimerMode sg_timerSet;
+SGSleepTimerMode SGSleepTimerCurrentMode(void) { return sg_timerSet; }
+NSDate *SGSleepTimerEnd(void) { return nil; }
+void SGSetSleepTimer(SGSleepTimerMode mode, NSTimeInterval seconds) { sg_timerSet = mode; }
+void SGSleepTimerNoteNativeCleared(void) {}
 UIView *SGRPinnedMoreRecentButton(void) { return nil; }
 void SGRPinnedMoreSpend(void) {}
 @class SGRMirrorButton;
@@ -126,12 +169,16 @@ static UIMenu *recordMenu(id self, SEL _cmd, NSString *title, UIImage *image, NS
 
 #pragma mark - Spotify's sheet
 
+// Spotify's switch for lyrics in the player (`lyrics`): its row has another title and item number in each state.
+static BOOL sg_lyricsOff;
+
 // The rows of 9.1.78's player sheet, with their item numbers; Sleep timer last, below what the sheet shows.
 static NSArray<NSArray<NSString *> *> *spotifyRows(void) {
     if (is(@"podcast")) return @[@[@"text.badge.plus", @"Add to queue", @"11"], @[@"square.stack", @"Go to show", @"40"], @[@"square.and.arrow.up", @"Share", @"9"]];
     NSMutableArray *rows = [@[@[@"plus.circle", @"Add to playlist", @"19"], @[@"text.badge.plus", @"Add to queue", @"11"],
                               @[@"square.and.arrow.up", @"Share", @"9"], @[@"square.stack", @"Go to album", @"1"],
-                              @[@"quote.bubble", @"Lyrics", @"28"]] mutableCopy];
+                              @[@"quote.bubble", @"Lyrics", @"30"]] mutableCopy];
+    if (is(@"lyrics")) [rows insertObject:sg_lyricsOff ? @[@"quote.bubble", @"Lyrics • Off", @"28"] : @[@"quote.bubble", @"Lyrics • On", @"29"] atIndex:0];
     for (int i = 0; i < 9; i++) [rows addObject:@[@"circle", [NSString stringWithFormat:@"Row %d", i + 1], [NSString stringWithFormat:@"%d", 60 + i]]];
     // The DJ's Voice language: a row the mod does not know opens a page (item 0, as on the phone).
     if (is(@"pagepopup")) [rows addObject:@[@"globe", @"Voice language", @"0"]];
@@ -240,18 +287,52 @@ static NSTimeInterval sg_rowsAfter;
 @class SGHarnessPlayer;
 static SGHarnessPlayer *sg_player;
 
+// The songs of an album (`song`, `songquick`, `songnever`): Encore's list row with Spotify's ⋯ in it, both under Spotify's
+// class names, which the mod's button goes over with no call from the page.
+static BOOL songRun(void) { return is(@"song") || is(@"songquick") || is(@"songnever") || is(@"songdouble"); }
+@interface _TtCE16Encore_LayoutKitO16EncoreFoundation6Encore7ListRow : UIControl
+@end
+@implementation _TtCE16Encore_LayoutKitO16EncoreFoundation6Encore7ListRow
+@end
+@interface _TtC19LegacyUI_ECMCoreKitP33_7AC6ABDB5A3E514EA5239D6986C3C90912EncoreButton : UIButton
+@end
+@implementation _TtC19LegacyUI_ECMCoreKitP33_7AC6ABDB5A3E514EA5239D6986C3C90912EncoreButton
+@end
+
 @interface _TtC24ContextMenu_InternalImpl25ContextMenuViewController : UIViewController <UITableViewDataSource>
 @property (nonatomic, strong) UITableView *table;
 @property (nonatomic) BOOL loaded, sleepOptions;
 - (void)giveRows;
 @end
 
+// Spotify's own transitioning delegate under its class name, which makes its sheets popovers in a wide window (`popover`),
+// here on a phone too.
+@interface _TtC22NavigationUI_SheetImpl20TransitionController : NSObject <UIViewControllerTransitioningDelegate, UIPopoverPresentationControllerDelegate>
+@property (nonatomic, weak) UIView *more;
+@end
+@implementation _TtC22NavigationUI_SheetImpl20TransitionController
+- (UIPresentationController *)presentationControllerForPresentedViewController:(UIViewController *)presented presentingViewController:(UIViewController *)presenting sourceViewController:(UIViewController *)source {
+    UIPopoverPresentationController *popover = [[UIPopoverPresentationController alloc] initWithPresentedViewController:presented presentingViewController:presenting];
+    popover.sourceView = self.more;
+    popover.sourceRect = self.more.bounds;
+    popover.delegate = self;
+    return popover;
+}
+- (UIModalPresentationStyle)adaptivePresentationStyleForPresentationController:(UIPresentationController *)controller traitCollection:(UITraitCollection *)traits {
+    return UIModalPresentationNone;
+}
+@end
+
 @interface SGHarnessPlayer : UIViewController
 @property (nonatomic, strong) UIButton *more, *arrow;
+@property (nonatomic, strong) _TtC22NavigationUI_SheetImpl20TransitionController *transition;
 @property (nonatomic, strong) UIView *header;
 @property (nonatomic) NSUInteger arrowTaps, frontDowns, frontUps, frontCancels;
 @property (nonatomic, weak) UINavigationController *sheet;
 @property (nonatomic, weak) UIViewController *sleepSheet;
+@property (nonatomic, copy) NSArray<UIButton *> *songs;
+// The song whose ⋯ Spotify's sheet was last asked for by, 1 and up.
+@property (nonatomic) NSInteger song;
 - (void)presentSleepOptions;
 @end
 
@@ -326,6 +407,7 @@ static SGHarnessPlayer *sg_player;
 - (void)rowTapped:(SGHarnessListRow *)row {
     sg_selected = row.title;
     NSLog(@"[harness] selected %@", row.title);
+    if ([row.title hasPrefix:@"Lyrics • "]) sg_lyricsOff = !sg_lyricsOff;
     UINavigationController *navigation = self.navigationController;
     if ([row.title isEqualToString:@"Share"]) {
         UIViewController *page = [UIViewController new];
@@ -428,6 +510,20 @@ static BOOL menuShowsAny(NSArray<NSString *> *titles) {
     return NO;
 }
 
+// Whether the open menu has a spinner, the system's loading row.
+static BOOL loadingShown(void) {
+    __block BOOL found = NO;
+    void (^walk)(UIView *);
+    __block __weak void (^weakWalk)(UIView *);
+    weakWalk = walk = ^(UIView *view) {
+        if ([view isKindOfClass:UIActivityIndicatorView.class] && !view.hidden) found = YES;
+        for (UIView *child in view.subviews) weakWalk(child);
+    };
+    UIView *menu = openMenu();
+    if (menu) walk(menu);
+    return found;
+}
+
 static void pick(NSString *title) {
     UIView *menu = openMenu();
     UIMenuElement *element = sg_elements[title];
@@ -442,7 +538,7 @@ static void pick(NSString *title) {
     self.view.backgroundColor = [UIColor colorWithRed:0.25 green:0.1 blue:0.2 alpha:1];
     // Spotify's header row (trees/clean/player/01.txt: HeaderElementsUnit's view is a 402x48 row holding the
     // down arrow, 48x48 at x 12, and the ⋯, 48x48 at the trailing edge), each button with the redesign's 44pt
-    // glass circle first among its subviews, taking no touches (PlayerHeader.x, SGRGlassInside).
+    // glass circle first among its subviews, taking no touches (SGRGlassInside).
     self.header = [[UIView alloc] initWithFrame:CGRectMake(0, 70, 402, 48)];
     [self.view addSubview:self.header];
     self.arrow = [self headerButton:@"chevron.down" at:12 identifier:@"now-playing-minimize-button" label:@"Minimize"];
@@ -450,14 +546,15 @@ static void pick(NSString *title) {
     self.more = [self headerButton:@"ellipsis" at:342 identifier:@"Context menu" label:@"More options"];
     [self.more addTarget:self action:@selector(moreTapped) forControlEvents:UIControlEventTouchUpInside];
     SGRPlayerMenuWatch(self.more);
-    // The press PlayerHeader.x's circle listens to: down, and up or drag out (not the cancel UIKit sends as the
+    if (songRun()) [self addSongs];
+    // The press PlayerHeader.x's glyph dims by: down, and up or drag out (not the cancel UIKit sends as the
     // menu comes up, which the mod's button turns into a touch up outside once the menu ends).
     [self.front addTarget:self action:@selector(frontDown) forControlEvents:UIControlEventTouchDown];
     [self.front addTarget:self action:@selector(frontUp) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchDragExit];
     [self.front addTarget:self action:@selector(frontCancel) forControlEvents:UIControlEventTouchCancel];
 }
 
-// As PlayerHeader.x does on every layout of Spotify's header unit.
+// As PlayerHeader.x does on every layout.
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     SGRPlayerMenuWatch(self.more);
@@ -477,6 +574,156 @@ static void pick(NSString *title) {
     [button insertSubview:circle atIndex:0];
     [self.header addSubview:button];
     return button;
+}
+
+// Two songs and, under them, a ⋯ that is in no row.
+- (void)addSongs {
+    NSMutableArray<UIButton *> *songs = [NSMutableArray array];
+    for (NSInteger i = 0; i < 3; i++) {
+        UIView *row = i < 2 ? [_TtCE16Encore_LayoutKitO16EncoreFoundation6Encore7ListRow new] : [UIView new];
+        row.frame = CGRectMake(0, 500 + 64 * i, 402, 64);
+        [self.view addSubview:row];
+        UIButton *more = [_TtC19LegacyUI_ECMCoreKitP33_7AC6ABDB5A3E514EA5239D6986C3C90912EncoreButton buttonWithType:UIButtonTypeCustom];
+        [more setImage:[UIImage systemImageNamed:@"ellipsis"] forState:UIControlStateNormal];
+        more.frame = CGRectMake(346, 8, 48, 48);
+        more.tag = i + 1;
+        more.accessibilityIdentifier = @"Components.UI.ContextMenuButton";
+        more.accessibilityLabel = @"More options";
+        [more addTarget:self action:@selector(songTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [row addSubview:more];
+        [songs addObject:more];
+    }
+    self.songs = songs;
+}
+
+- (void)songTapped:(UIButton *)more {
+    self.song = more.tag;
+    [self moreTapped];
+}
+
+- (UIButton *)frontOf:(UIView *)button {
+    for (UIView *view in button.subviews) if ([NSStringFromClass(view.class) isEqualToString:@"SGR26MenuFront"]) return (UIButton *)view;
+    return nil;
+}
+
+// Whether the row of song `i` has the light surface behind what it holds, on or on its way in.
+- (BOOL)lit:(NSInteger)i {
+    UIView *first = self.songs[i].superview.subviews.firstObject;
+    return first != self.songs[i] && first.alpha > 0;
+}
+
+- (void)closeMenuThen:(dispatch_block_t)then {
+    for (UIButton *song in self.songs) {
+        for (UIView *view in song.subviews) if ([view isKindOfClass:UIButton.class]) [((UIButton *)view).contextMenuInteraction dismissMenu];
+    }
+    waitFor(^BOOL { return !openMenu() && self.sheetGone; }, 4, ^{ after(0.5, then); });
+}
+
+// Three menus opened faster than their sheets come and go (each other tap closes one), then a pick in the last one.
+- (void)pickAfterQuickMenus:(dispatch_block_t)finish {
+    sg_selected = nil;
+    for (int i = 0; i < 5; i++) after(0.12 * i, ^{ SGHarnessTap(self.view.window, [self.songs[0] convertPoint:CGPointMake(24, 24) toView:nil]); });
+    after(0.12 * 4 + 1.5, ^{
+        check(openMenu() != nil, @"the last of three quick menus is up");
+        pick(@"Go to album");
+        [self gone:@"picked Go to album in it" selected:@"Go to album" from:CACurrentMediaTime() finish:finish];
+    });
+}
+
+// A second tap `gap` seconds after the one that opened the menu, at the same place, for each gap: the menu opens over its ⋯,
+// so the tap can land on one of its rows.
+- (void)doubleTap:(NSArray<NSNumber *> *)gaps then:(dispatch_block_t)then {
+    if (!gaps.count) {
+        then();
+        return;
+    }
+    sg_selected = nil;
+    CGPoint at = [self.songs[1] convertPoint:CGPointMake(24, 24) toView:nil];
+    SGHarnessTap(self.view.window, at);
+    after(gaps.firstObject.doubleValue, ^{ SGHarnessTap(self.view.window, at); });
+    after(gaps.firstObject.doubleValue + 1.5, ^{
+        check(!sg_selected, [NSString stringWithFormat:@"a second tap %@ s after the first picks nothing (%@)", gaps.firstObject, sg_selected]);
+        [self closeMenuThen:^{ [self doubleTap:[gaps subarrayWithRange:NSMakeRange(1, gaps.count - 1)] then:then]; }];
+    });
+}
+
+- (void)runSongs:(dispatch_block_t)finish {
+    UIButton *one = self.songs[0], *two = self.songs[1];
+    if (is(@"songdouble")) {
+        [self touch:two];
+        after(1.5, ^{ [self closeMenuThen:^{ [self doubleTap:@[@0.1, @0.15, @0.2, @0.3, @0.4] then:finish]; }]; });
+        return;
+    }
+    if (is(@"songnever")) {
+        [self touch:one];
+        after(0.5, ^{
+            check([self lit:0] && !openMenu(), @"the row is lit while the menu waits for Spotify's rows");
+            waitFor(^BOOL { return self.sheetShown; }, 4, ^{
+                check(self.sheetShown && !openMenu(), @"with no rows, Spotify's own sheet is shown");
+                after(0.4, ^{
+                    check(![self lit:0], @"and the row is no longer lit");
+                    finish();
+                });
+            });
+        });
+        return;
+    }
+    if (is(@"songquick")) {
+        for (int i = 0; i < 40; i++) after(0.12 * i, ^{ SGHarnessTap(self.view.window, [self.songs[i % 2] convertPoint:CGPointMake(24, 24) toView:nil]); });
+        after(0.12 * 40 + 3, ^{
+            NSLog(@"[harness] after 40 quick taps on two songs: menu %@, Spotify's ⋯ asked %lu times", openMenu() ? @"up" : @"down", (unsigned long)sg_spotifyTaps);
+            check(!self.sheetShown, @"no sheet of Spotify's was left on screen");
+            check(!sg_selected, [NSString stringWithFormat:@"no tap picked a row (%@)", sg_selected]);
+            [self closeMenuThen:^{
+                check(self.sheetGone, @"once the menu is closed no hidden sheet is left");
+                check(![self lit:0] && ![self lit:1], [NSString stringWithFormat:@"and no lit row (%d %d)", [self lit:0], [self lit:1]]);
+                [self touch:two];
+                waitFor(^BOOL { return openMenu() != nil; }, 3, ^{
+                    after(0.5, ^{
+                        check(openMenu() != nil && self.song == 2, [NSString stringWithFormat:@"the next tap opens the menu of its own song (%ld)", (long)self.song]);
+                        [self closeMenuThen:^{ [self pickAfterQuickMenus:finish]; }];
+                    });
+                });
+            }];
+        });
+        return;
+    }
+    check([self frontOf:one] && [self frontOf:two] && ![self frontOf:self.songs[2]], @"the mod's ⋯ is over the ⋯ of both songs, and not over one that is in no row");
+    check([[self frontOf:one].accessibilityLabel isEqualToString:@"More options"], @"VoiceOver reaches it with the ⋯'s own label");
+    // Two fingers on two songs, nothing stored yet: only one of them gets a menu, and it is that song's.
+    [self touch:one];
+    [self touch:two];
+    waitFor(^BOOL { return openMenu() != nil; }, 3, ^{
+        after(0.5, ^{
+            check(menuShows(@"Go to album"), @"the first menu opens with Spotify's rows");
+            check(sg_spotifyTaps == 1 && self.song == 1, [NSString stringWithFormat:@"Spotify was asked for one sheet, the first song's (%lu, song %ld)", (unsigned long)sg_spotifyTaps, (long)self.song]);
+            check([self lit:0] && ![self lit:1], @"its row is lit, the other is not");
+            check(self.sheet && !self.sheetShown, @"Spotify's sheet is there, unseen");
+            [self closeMenuThen:^{
+                check(![self lit:0] && self.sheetGone, @"closed: the row is no longer lit and the hidden sheet is gone");
+                sg_rowsHeld = YES;
+                CFTimeInterval tapped = CACurrentMediaTime();
+                [self touch:two];
+                waitFor(^BOOL { return openMenu() != nil; }, 3, ^{
+                    CFTimeInterval took = CACurrentMediaTime() - tapped;
+                    check(openMenu() && took < 0.5 && menuShows(@"Go to album"), [NSString stringWithFormat:@"the next song's menu is up %.0f ms after the touch, with the rows of the one before", took * 1000]);
+                    check([self lit:1] && ![self lit:0], @"the second row is lit");
+                    after(0.6, ^{
+                        pick(@"Go to album");
+                        after(0.5, ^{
+                            check(!sg_selected, @"a pick waits for the song's own rows");
+                            [self.mockSheet giveRows];
+                            [self gone:@"picked Go to album" selected:@"Go to album" from:CACurrentMediaTime() finish:^{
+                                check(self.song == 2, @"and it was the second song's");
+                                check(![self lit:1], @"its row is no longer lit");
+                                finish();
+                            }];
+                        });
+                    });
+                });
+            }];
+        });
+    });
 }
 
 - (void)arrowTapped {
@@ -515,6 +762,12 @@ static void pick(NSString *title) {
         wrapper.inner = navigation;
         [self presentViewController:wrapper animated:YES completion:nil];
         return;
+    }
+    if (is(@"popover")) {
+        navigation.modalPresentationStyle = UIModalPresentationCustom;
+        self.transition = [_TtC22NavigationUI_SheetImpl20TransitionController new];
+        self.transition.more = self.more;
+        navigation.transitioningDelegate = self.transition;
     }
     [self presentViewController:navigation animated:YES completion:nil];
 }
@@ -594,10 +847,14 @@ static NSArray<NSString *> *quickTitles(void) {
         NSLog(@"[harness] done");
         exit(0);
     };
-    sg_rowsHeld = is(@"loading") || is(@"quick") || is(@"quicklate") || is(@"podcast") || is(@"stored");
-    sg_rowsNever = is(@"quicklate");
+    sg_rowsHeld = is(@"loading") || is(@"quick") || is(@"quicklate") || is(@"podcast") || is(@"stored") || is(@"songnever");
+    sg_rowsNever = is(@"quicklate") || is(@"songnever");
     sg_rowsAfter = is(@"quick") ? 1.2 : is(@"loading") || is(@"podcast") ? 1.5 : 0;
 
+    if (songRun()) {
+        [self runSongs:finish];
+        return;
+    }
     if ([run isEqualToString:@"arrow"]) {
         // The header's other button keeps its own touches: a finger on the down arrow runs Spotify's action and
         // opens no menu; one on the ⋯ then reaches the mod's button, whose touch down opens the menu.
@@ -662,7 +919,7 @@ static NSArray<NSString *> *quickTitles(void) {
         // The simulator's first menu of a launch is slow (UIKit loading its menu classes); `timing` measures the rest.
         check(took >= 0 && took < 1, [NSString stringWithFormat:@"the menu is on screen %.0f ms after the tap", took * 1000]);
         check(self.front.userInteractionEnabled, @"the mod's ⋯ takes touches");
-        check(menuShowsAll(@[@"Speed, Pitch & Reverb", @"Show Animated Artwork", @"More"]), @"the player's own items and More are in it");
+        check(menuShowsAll(@[@"Speed, Pitch & Reverb", @"Sleep Timer", @"Customize Player", @"More"]), @"the player's own items and More are in it");
         check(menuShowsAll(quickTitles()), @"the quick row has Share, Add to Playlist and Add to Queue");
         check(!menuShowsAny(@[@"Go to album", @"Lyrics", @"Sleep timer"]), @"Spotify's other rows are not at the top level");
         // Spotify's sheet is asked for once the menu is up, into the mod's window, under the app's.
@@ -689,17 +946,49 @@ static NSArray<NSString *> *quickTitles(void) {
 }
 
 - (void)run:(NSString *)run finish:(dispatch_block_t)finish {
-    if ([run isEqualToString:@"rows"] || [run isEqualToString:@"sort"] || [run isEqualToString:@"wrapped"]) {
+    if ([run isEqualToString:@"rows"] || [run isEqualToString:@"sort"] || [run isEqualToString:@"wrapped"] || [run isEqualToString:@"popover"]) {
         after(0.3, ^{
             pick(@"More");
             waitFor(^BOOL { return menuShows(@"Go to album"); }, 3, ^{
                 check(menuShowsAll(@[@"Go to album", @"Lyrics", @"Sleep timer"]), @"More holds the rest of Spotify's rows, Sleep timer below the sheet's fold too");
                 check(!menuShowsAny(@[@"Add to playlist", @"Add to queue"]), @"More leaves out the rows the quick row has");
+                check(!sg_elements[@"Lyrics Line"] || !menuShows(@"Lyrics Line"), @"a sheet with no switch for lyrics has no Lyrics Line");
                 if ([run isEqualToString:@"sort"]) check(menuShows(@"Sort"), @"the mod's row in the sheet's header is in More");
                 after(0.3, ^{
                     NSString *title = [run isEqualToString:@"sort"] ? @"Sort" : @"Go to album";
                     pick(title);
                     [self gone:[@"picked " stringByAppendingString:title] selected:title from:CACurrentMediaTime() finish:finish];
+                });
+            });
+        });
+        return;
+    }
+    if ([run isEqualToString:@"lyrics"]) {
+        // Spotify's switch for lyrics in the player: the mod's Lyrics Line stands for its row.
+        waitFor(^BOOL { return menuShows(@"Lyrics Line"); }, 3, ^{
+            check(menuShows(@"Lyrics Line"), @"Lyrics Line came into the open menu with the sheet's rows");
+            pick(@"More");
+            waitFor(^BOOL { return menuShows(@"Go to album"); }, 3, ^{
+                check(!menuShows(@"Lyrics • On"), @"More leaves Spotify's row for it out");
+                [self.front.contextMenuInteraction dismissMenu];
+                waitFor(^BOOL { return self.sheetGone && !openMenu(); }, 3, ^{
+                    after(1, ^{
+                        [self tap:^(CFTimeInterval took) {
+                            check(menuShows(@"Lyrics Line"), @"the next menu has it from the start");
+                            pick(@"Lyrics Line");
+                            [self gone:@"picked Lyrics Line" selected:@"Lyrics • On" from:CACurrentMediaTime() finish:^{
+                                after(1, ^{
+                                    [self tap:^(CFTimeInterval again) {
+                                        after(1.5, ^{   // the live rows are in
+                                            check(menuShows(@"Lyrics Line"), @"with the lyrics off the menu still has it");
+                                            pick(@"Lyrics Line");
+                                            [self gone:@"picked Lyrics Line again" selected:@"Lyrics • Off" from:CACurrentMediaTime() finish:finish];
+                                        });
+                                    }];
+                                });
+                            }];
+                        }];
+                    });
                 });
             });
         });
@@ -778,6 +1067,29 @@ static NSArray<NSString *> *quickTitles(void) {
                 after(0.3, ^{
                     pick(@"Go to show");
                     [self gone:@"picked Go to show" selected:@"Go to show" from:CACurrentMediaTime() finish:finish];
+                });
+            });
+        });
+        return;
+    }
+    if (chapterRun()) {
+        // The first menu of an episode: its chapters come, or fail, 3 s after the ⋯, with the Sleep Timer submenu open.
+        BOOL found = is(@"chapters");
+        pick(@"Sleep Timer");
+        waitFor(^BOOL { return menuShows(@"End of Episode"); }, 1, ^{
+            check(menuShowsAll(@[@"5 Minutes", @"End of Episode"]), @"the submenu is up before the chapters are in");
+            check(!menuShows(@"End of Chapter"), @"with no End of Chapter yet");
+            waitFor(^BOOL { return found ? menuShows(@"End of Chapter") : sg_chaptersFailed; }, 5, ^{
+                after(1, ^{
+                    check(menuShows(@"End of Chapter") == found, found ? @"End of Chapter came into the open submenu" : @"chapters that failed bring no End of Chapter");
+                    check(menuShowsAll(@[@"5 Minutes", @"End of Episode"]), @"the other rows are still there");
+                    check(!menuShowsAny(@[@"Loading…"]) && !loadingShown(), @"no loading row is left");
+                    if (!found) { finish(); return; }
+                    pick(@"End of Chapter");
+                    after(1, ^{
+                        check(sg_timerSet == SGSleepTimerEndOfChapter, @"picking it sets the timer");
+                        finish();
+                    });
                 });
             });
         });
@@ -967,6 +1279,11 @@ static NSArray<NSString *> *quickTitles(void) {
                                     check([sg_selected isEqualToString:@"German"], [NSString stringWithFormat:@"German was picked on the page (%@)", sg_selected]);
                                     check(self.sheetGone, [NSString stringWithFormat:@"the sheet went, unseen, %.2f s later", CACurrentMediaTime() - picked]);
                                     check(sg_spotifyTaps == 1, @"Spotify's ⋯ action ran only once");
+                                    NSDictionary *pages = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"spotifyglass.redesign.player.menuPages"];
+                                    NSMutableArray<NSString *> *ticked = [NSMutableArray array];
+                                    for (NSDictionary *page in pages.allValues)
+                                        for (NSDictionary *row in page[@"rows"]) if ([row[@"checked"] boolValue]) [ticked addObject:row[@"title"]];
+                                    check([ticked isEqualToArray:@[@"German"]], [NSString stringWithFormat:@"the next menu has the check on German (%@)", ticked]);
                                     finish();
                                 });
                             });
@@ -977,10 +1294,10 @@ static NSArray<NSString *> *quickTitles(void) {
         });
         return;
     }
-    if ([run isEqualToString:@"animated"]) {
-        pick(@"Show Animated Artwork");
-        check(sg_animated, @"Show Animated Artwork switched it on");
-        [self gone:@"picked Show Animated Artwork" selected:nil from:CACurrentMediaTime() finish:finish];
+    if ([run isEqualToString:@"customize"]) {
+        pick(@"Customize Player");
+        check(sg_customized == 1, @"Customize Player ran once");
+        [self gone:@"picked Customize Player" selected:nil from:CACurrentMediaTime() finish:finish];
         return;
     }
     check(NO, [NSString stringWithFormat:@"no scenario %@", run]);

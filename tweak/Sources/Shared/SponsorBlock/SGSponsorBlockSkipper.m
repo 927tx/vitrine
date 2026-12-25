@@ -7,6 +7,7 @@
 #import "Core/SGCore.h"
 #import "Shared/Lyrics/Lyrics.h"
 #import "Shared/Player/PlayerState.h"
+#import "Shared/Player/SleepTimer.h"
 #import <QuartzCore/QuartzCore.h>
 
 @interface SGSponsorBlockSkipper ()
@@ -29,6 +30,7 @@
     NSMutableDictionary<NSString *, NSArray<NSString *> *> *_chainedUUIDsByUUID;
     SGSponsorBlockSegment *_activePromptSegment;
     BOOL _fetchInFlight;
+    BOOL _usesSaved;   // _currentSegments are an earlier play's, and the server is still to be asked
     NSUInteger _fetchGeneration;
     BOOL _eeveeChecked;
     BOOL _eeveeActive;
@@ -185,6 +187,34 @@ void SGSponsorBlockSeek(double targetSec) {
     } else {
         SGKaraokeSeek((NSInteger)llround(targetSec * 1000.0));
     }
+}
+
+double SGSponsorBlockStepBack(double from, double to) {
+    return SGFlag(SGKeySponsorBlockEnabled, NO) ? [SGSponsorBlockSkipper.sharedSkipper stepBackFrom:from to:to] : to;
+}
+
+- (double)stepBackFrom:(double)from to:(double)to {
+    if ([self eeveeSponsorBlockActive]) return to;
+    if (_pendingSeekSegmentUUID && [self hasActivePendingSeekAt:CACurrentMediaTime()]) return from;   // skipping already
+    BOOL respectManual = SGSponsorBlockSubSwitchEnabled(SGKeySponsorBlockRespectManual);
+    for (SGSponsorBlockSegment *seg in _currentSegments) {
+        if (respectManual && [_dismissedUUIDs containsObject:seg.uuid]) continue;   // it would not be skipped again
+        if (seg.end > to && seg.end <= from && [seg.actionType isEqualToString:@"skip"] && seg.duration >= SGSponsorBlockMinDuration()
+            && ![_playthroughAllowed containsObject:seg.uuid] && SGSponsorBlockCategoryBehavior(seg.category) == SGSponsorBlockBehaviorSkip) to = seg.end;
+    }
+    if (to > from - 1) return from;
+    CFTimeInterval now = CACurrentMediaTime();
+    [self clearPendingSeekState];
+    _hasPreSeekPosition = YES;
+    _preSeekPosition = from;
+    _preSeekStamp = now;
+    _hasPendingSeek = YES;
+    _pendingSeekTarget = to;
+    _pendingSeekDeadline = now + 2.5;
+    _lastSeekStamp = now;
+    _lastPosition = from;
+    _lastPositionStamp = now;
+    return to;
 }
 
 - (double)estimatedPositionAt:(CFTimeInterval)now {
@@ -364,6 +394,7 @@ void SGSponsorBlockSeek(double targetSec) {
     _loadedCategories = @[];
     _fetchingCategories = @[];
     _fetchInFlight = NO;
+    _usesSaved = NO;
     _fetchGeneration++;
     [_playthroughAllowed removeAllObjects];
     [_dismissedUUIDs removeAllObjects];
@@ -450,6 +481,7 @@ void SGSponsorBlockSeek(double targetSec) {
     [_emptyEpisodeKeys removeAllObjects];
     [_failedEpisodeTimes removeAllObjects];
     _loadedCategories = @[];
+    _fetchInFlight = NO;   // what is still on its way was asked before, maybe of another server
     [self preferencesDidChange];
 }
 
@@ -603,7 +635,7 @@ void SGSponsorBlockSeek(double targetSec) {
         }
     }
 
-    NSArray<NSString *> *cats = !isNewEpisode && _currentSegments.count == 0 && !_fetchInFlight ? enabledCategories() : nil;
+    NSArray<NSString *> *cats = !isNewEpisode && (_currentSegments.count == 0 || _usesSaved) && !_fetchInFlight ? enabledCategories() : nil;
     if (cats.count > 0) {
         NSString *episodeKey = episodeKeyFor(episodeID, cats);
         BOOL alreadyCovered = (_loadedCategories.count > 0 &&
@@ -647,6 +679,16 @@ void SGSponsorBlockSeek(double targetSec) {
     _fetchInFlight = YES;
     _fetchingCategories = [cats copy];
     __weak typeof(self) weakSelf = self;
+    // Those of an earlier play skip until the server answers, and while it cannot be reached.
+    [SGSponsorBlockAPI savedSegmentsForEpisode:episodeID categories:cats completion:^(NSArray<SGSponsorBlockSegment *> *segments) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self || !segments.count || self->_currentSegments.count || self->_fetchGeneration != gen || ![self->_currentEpisodeID isEqualToString:episodeID]) return;
+        // The server may have failed already. Its answer stands over the saved ones.
+        if (!self->_fetchInFlight && !self->_failedEpisodeTimes[episodeKey]) return;
+        SGLog(@"sponsorblock: %lu saved segments", (unsigned long)segments.count);
+        self->_usesSaved = YES;
+        [self useSegments:segments];
+    }];
     [SGSponsorBlockAPI fetchSegmentsForEpisode:episodeID categories:cats actionTypes:nil completion:^(NSArray<SGSponsorBlockSegment *> *segments, NSError *error) {
         __strong typeof(weakSelf) self = weakSelf;
         if (!self) return;
@@ -656,34 +698,53 @@ void SGSponsorBlockSeek(double targetSec) {
 
         if (error) {
             self->_loadedCategories = @[];
-            self->_currentSegments = @[];
             self->_failedEpisodeTimes[episodeKey] = @(CACurrentMediaTime());
+            if (self->_currentSegments.count) return;   // the saved ones
             [self stopPolling];
             [SGSponsorBlockOverlay refreshAll];
             return;
         }
         [self->_failedEpisodeTimes removeObjectForKey:episodeKey];
         self->_loadedCategories = cats;
-        self->_currentSegments = segments ?: @[];
-        [SGSponsorBlockOverlay refreshAll];
-        if (self->_currentSegments.count == 0) {
+        // Whether the user resumed inside a segment is checked again for the ones the saved did not have.
+        if (self->_usesSaved) self->_checkedInitialResume = NO;
+        self->_usesSaved = NO;
+        if (!segments.count) {
+            self->_currentSegments = @[];
+            [SGSponsorBlockOverlay refreshAll];
             [self->_emptyEpisodeKeys addObject:episodeKey];
             [self stopPolling];
-            return;
+            [self dropPromptOfNoSegment];
+        } else {
+            [self useSegments:segments];
         }
-
-        CFTimeInterval now = CACurrentMediaTime();
-        if (![self syncFromLivePlayerForEpisode:episodeID at:now]) return;
-        if (self->_isLoading || self->_lastPositionStamp == 0) return;
-
-        double est = [self estimatedPositionAt:now];
-        [self checkInitialResumeAtPosition:est];
-        [self reconcileSegmentsAtPosition:est];
-        if (self->_isPlaying) {
-            [self startPolling];
-        }
-        [self checkAndSkipAtPosition:est];
     }];
+}
+
+// A saved segment that the server no longer has takes its banner with it.
+- (void)dropPromptOfNoSegment {
+    SGSponsorBlockSegment *prompted = _activePromptSegment;
+    if (!prompted) return;
+    for (SGSponsorBlockSegment *segment in _currentSegments) if ([segment.uuid isEqualToString:prompted.uuid]) return;
+    _activePromptSegment = nil;
+    [SGSponsorBlockToast dismissIfPromptForSegment:prompted];
+}
+
+- (void)useSegments:(NSArray<SGSponsorBlockSegment *> *)segments {
+    _currentSegments = segments;
+    [self dropPromptOfNoSegment];
+    [SGSponsorBlockOverlay refreshAll];
+    CFTimeInterval now = CACurrentMediaTime();
+    if (![self syncFromLivePlayerForEpisode:_currentEpisodeID at:now]) return;
+    if (_isLoading || _lastPositionStamp == 0) return;
+
+    double est = [self estimatedPositionAt:now];
+    [self checkInitialResumeAtPosition:est];
+    [self reconcileSegmentsAtPosition:est];
+    if (_isPlaying) {
+        [self startPolling];
+    }
+    [self checkAndSkipAtPosition:est];
 }
 
 - (void)startPolling {
@@ -840,6 +901,7 @@ void SGSponsorBlockSeek(double targetSec) {
     else [_chainedUUIDsByUUID removeObjectForKey:seg.uuid];
     SGRecordSponsorBlockSkip(skippedDuration);
 
+    SGSleepTimerNoteSkip();
     SGSponsorBlockSeek(target);
     if (_isPlaying && _currentSegments.count > 0) {
         [self startPolling];
@@ -948,7 +1010,8 @@ void SGSponsorBlockSeek(double targetSec) {
 }
 
 - (void)undoSkipForSegment:(SGSponsorBlockSegment *)seg {
-    if (!seg || !_currentEpisodeID || ![_currentSegments containsObject:seg]) return;
+    // Skipped in this episode, though the server may have dropped the segment since.
+    if (!seg || !_currentEpisodeID || !(_recordedDurationByUUID[seg.uuid] || [_currentSegments containsObject:seg])) return;
     CFTimeInterval now = CACurrentMediaTime();
     double currentPos = [self estimatedPositionAt:now];
     [_playthroughAllowed addObject:seg.uuid];

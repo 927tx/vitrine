@@ -150,7 +150,7 @@ static AVAudioPlayer *cuePlayer(SGHeadCue cue) {
         for (NSUInteger i = 0; i < sounds.count; i++) {
             NSError *error = nil;
             players[i] = [[AVAudioPlayer alloc] initWithData:tones(sounds[i]) error:&error];
-            if (!players[i]) SGLog(@"head gestures: no cue player, the system sound instead: %@", error);
+            if (!players[i]) SGLog(@"head gestures: no cue player, the system sound instead: %@", SGErrorCode(error));
             [players[i] prepareToPlay];
         }
     });
@@ -236,8 +236,8 @@ static BOOL perform(SGHeadAction action) {
         case SGHeadActionRepeat:
             // Off, then the playlist or album, then the track, then off again, the way Spotify's button goes.
             if (state.options.repeatingTrack) {
-                [player setRepeatingTrack:NO];
                 [player setRepeatingContext:NO];
+                [player setRepeatingTrack:NO];
             } else if (state.options.repeatingContext) {
                 [player setRepeatingTrack:YES];
             } else {

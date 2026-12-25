@@ -8,6 +8,7 @@
 #import "Core/SGCore.h"
 #import "Gestures.h"
 #import "TapActions.h"
+#import "Settings/SGPageStyle.h"
 #import "Shared/Navigation/BarTabs.h"
 #import "Shared/Navigation/Links.h"
 #import "Shared/Navigation/TabItems.h"
@@ -38,6 +39,12 @@ static void tapSearchField(__weak UIWindow *window, NSUInteger tries) {
 }
 
 static void openSearch(void) {
+    if (SGBarTabOpen) {
+        UIWindow *window = SGTopController().view.window;
+        if (searchField(window) || SGBarTabOpen(@"tab:search")) tapSearchField(window, 20);
+        else SGOpenSpotifyURI([NSURL URLWithString:@"spotify:search"]);   // hidden on the bar: its page alone
+        return;
+    }
     UIView *tab = SGBarTab(@"tab:search");
     if (!tab) return;
     if (!isActive(tab) || !searchField(tab.window)) forwardTap(tab);
@@ -119,6 +126,17 @@ static void yieldSingleTaps(UIView *item, UITapGestureRecognizer *twice) {
     });
 }
 
+void SGTapForgetIn(UIView *view) {
+    SGTapForget(objc_getAssociatedObject(view, &kPlaceKey));
+    SGForEachView(view, ^(UIView *inside) {
+        for (UIGestureRecognizer *tap in inside.gestureRecognizers) {
+            if (!tap.enabled || !objc_getAssociatedObject(tap, &kYieldsKey)) continue;
+            tap.enabled = NO;   // which ends the wait
+            tap.enabled = YES;
+        }
+    });
+}
+
 static void attachHold(UIView *view, NSString *place) {
     if (!SGTapActionOf(place, SGTapHold) || objc_getAssociatedObject(view, &kHoldKey)) return;
     attach(view, [[UILongPressGestureRecognizer alloc] initWithTarget:target() action:@selector(held:)], &kHoldKey);
@@ -153,7 +171,7 @@ void SGTapSpeak(UIView *view, NSString *place) {
     if (kinds.count == 2 && SGTapActionOf(place, SGTapDouble) == SGTapActionOf(place, SGTapHold)) [kinds removeLastObject];
     NSMutableArray<NSString *> *names = [NSMutableArray array];
     for (NSNumber *kind in kinds) [names addObject:SGL(SGTapActionName(SGTapActionOf(place, (SGTapKind)kind.integerValue)))];
-    NSString *spoken = names.count ? [NSString stringWithFormat:@"%@ %@", place, [names componentsJoinedByString:@", "]] : nil;
+    NSString *spoken = names.count ? [NSString stringWithFormat:@"%@ %@ %@", place, [kinds componentsJoinedByString:@" "], [names componentsJoinedByString:@", "]] : nil;
     NSString *before = objc_getAssociatedObject(view, &kSpokenKey);
     if (before == spoken || [before isEqualToString:spoken]) return;
     objc_setAssociatedObject(view, &kSpokenKey, spoken, OBJC_ASSOCIATION_COPY_NONATOMIC);

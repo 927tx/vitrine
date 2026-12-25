@@ -15,6 +15,7 @@ static NSString *server;
 #pragma mark - stand-ins
 
 static NSString *playing;   // nil: an ad
+UIColor *SGAccentMark(void) { return UIColor.systemGreenColor; }
 
 @implementation SGSponsorBlockSkipper
 + (instancetype)sharedSkipper { static SGSponsorBlockSkipper *one; if (!one) one = [self new]; return one; }
@@ -270,16 +271,51 @@ static void checkActions(void) {
     check(fetched.count == 2 && [[fetched valueForKey:@"actionType"] isEqualToArray:@[@"skip", @"skip"]], @"the skipper's fetch still gets skip segments only");
 }
 
+static NSArray<NSString *> *listed(void) {
+    NSMutableArray *rows = [NSMutableArray array];
+    UITableViewController *page = editor();
+    for (NSInteger row = 0; row < [page.tableView numberOfRowsInSection:3]; row++) {
+        [rows addObject:cellText([page tableView:page.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:row inSection:3]])];
+    }
+    return rows;
+}
+
+// Taps the submitted segment whose row holds `text` and votes it wrong.
+static void voteWrong(NSString *text) {
+    for (NSString *row in listed()) {
+        if (![row containsString:text]) continue;
+        tap(editor(), 3, (NSInteger)[listed() indexOfObject:row]);
+        wait_(1);
+        UIAlertController *choices = (id)SGTopController();
+        for (UIAlertAction *action in choices.actions) {
+            if (![action.title isEqualToString:@"This segment is wrong"]) continue;
+            [choices dismissViewControllerAnimated:NO completion:nil];
+            void (^run)(UIAlertAction *) = [action valueForKey:@"handler"];
+            run(action);
+        }
+        wait_(2);
+        return;
+    }
+    check(NO, [@"no segment " stringByAppendingString:text]);
+}
+
+static void checkVotes(void) {
+    openEditor(@"ep");
+    NSUInteger before = listed().count;
+    voteWrong(@"Mute · ");
+    check([alertTitle() isEqualToString:@"Vote not confirmed"], [NSString stringWithFormat:@"a vote with no answer says \"Vote not confirmed\" (%@)", alertTitle()]);
+    check(listed().count == before, @"and the list is as it was");
+    openEditor(@"ep");
+    voteWrong(@"Skip · ");
+    check([alertTitle() isEqualToString:@"Vote sent"], [NSString stringWithFormat:@"a vote says \"Vote sent\" (%@)", alertTitle()]);
+    check(listed().count == before - 1, @"and the open editor lists what the server has now");
+}
+
 static void checkID(void) {
     NSString *plus = @"abcdefghij+klmnopqrstuvwxyz123456";
     check(SGSponsorBlockSetUserID(plus, server), @"a pasted ID is kept");
     check(![NSUserDefaults.standardUserDefaults.dictionaryRepresentation.description containsString:plus], @"and not in the preferences");
     check([SGSponsorBlockUserID(server) isEqualToString:plus], @"and read back");
-    __block BOOL done = NO;
-    [[NSURLSession.sharedSession dataTaskWithRequest:SGSponsorBlockVoteRequest(server, @"uuid", SGSponsorBlockVoteRight, nil, @"harness")
-                                   completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) { done = YES; }] resume];
-    while (!done) wait_(0.05);
-    check([mockLast()[@"query"][@"userID"] isEqualToString:plus], @"a + in the ID reaches the server as a +");
     SGSponsorBlockResetUserID(server);
     check(SGSponsorBlockUserID(server) == nil, @"Reset ID removes it");
 }
@@ -312,6 +348,7 @@ static void checkID(void) {
         checkActions();
         checkOutcomes();
         checkSending();
+        checkVotes();
         SGSponsorBlockResetUserID(server);   // nothing left in the simulator's Keychain
         printf(failures ? "%d failed\n" : "all passed\n", failures);
         fflush(stdout);

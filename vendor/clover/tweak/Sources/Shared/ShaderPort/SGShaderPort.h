@@ -36,6 +36,7 @@ extern NSNotificationName const SGShaderPortDidChangeNotification;
 extern NSNotificationName const SGShaderPortPaletteReadyNotification;
 extern NSNotificationName const SGShaderPortArtworkReadyNotification;
 void SGShaderPortChanged(void);
+NSUInteger SGShaderPortImports(void); // how often the library was read again; fonts may have come with it
 
 // One declared parameter of one shader, straight out of the sidecar's schema.
 @interface SGPortShaderParam : NSObject
@@ -90,9 +91,20 @@ void SGShaderPortSetPick(SGShaderPortSpot spot, NSString *identifier);
 
 // The folder the files import into, created on first scan.
 NSString *SGShaderPortImportDir(void);
-// The imported shaders, scanned once and kept; rescan after files change.
+// The built-in and imported shaders, on main. The files are read off main: until that is done the library is empty and
+// no pick is there, and SGShaderPortDidChangeNotification without an object says when it changed.
 NSArray<SGPortShader *> *SGShaderPortLibrary(void);
-void SGShaderPortReloadLibrary(void);
+// Reads the files again on the calling thread, never main, and returns when the library is in place.
+void SGShaderPortReloadLibraryFromWorker(void);
+// On main, at launch: starts the first reading ahead of the first player.
+void SGShaderPortPreloadLibrary(void);
+// The file name an imported package is kept under: one name for each shader, so importing it again replaces it.
+NSString *SGShaderPortFileName(SGPortShader *shader, NSString *original);
+// For the log, which can be shared: an imported shader and its images carry the names of the user's files.
+NSString *SGShaderPortLogName(SGPortShader *shader);
+NSString *SGShaderPortLogProblem(NSString *problem);
+// Where fonts are looked for: those of an imported pack, then those built into the IPA.
+NSArray<NSURL *> *SGShaderPortFontFolders(void);
 SGPortShader *SGShaderPortRead(NSURL *url, SGShaderPortSpot folderSpot);
 void SGShaderPortImport(void);
 // The library of one spot, in file-name order.

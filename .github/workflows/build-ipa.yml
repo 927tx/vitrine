@@ -19,6 +19,10 @@ on:
         description: "Add EeveeSpotify's app icons (see docs/eevee-icons.md)"
         default: false
         type: boolean
+      safari_links:
+        description: "Open Spotify links from Safari in the app; uses one more App ID (see docs/safari-links.md)"
+        default: false
+        type: boolean
       upload_method:
         description: "Where to put the result"
         default: artifacts
@@ -53,8 +57,12 @@ jobs:
 
       - name: Install tools
         run: |
-          brew install make dpkg ldid
-          python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git
+          brew install make
+          python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git@740d3716dcd98c20c000f12cdb88f1f0b2a533a4
+          # cyan brings an ldid for each kind of Mac. Homebrew's is compiled on an Intel one, OpenSSL with it, for half an hour.
+          ln -s "$(python3 -c 'import cyan; print(cyan.__path__[0])')/tools/Darwin/$(uname -m)/ldid" /usr/local/bin/ldid
+          command -v ldid
+          command -v lzma
 
       # Inputs reach the shell through the environment, never pasted into the script, so a link cannot run code.
       - name: Download IPA
@@ -74,7 +82,8 @@ jobs:
           PIXIE: ${{ inputs.pixie && '1' || '0' }}
           CLOVER: ${{ inputs.clover && '1' || '0' }}
           EEVEE_ICONS: ${{ inputs.eevee_icons && '1' || '0' }}
-        run: make release PIXIE="$PIXIE" CLOVER="$CLOVER" EEVEE_ICONS="$EEVEE_ICONS"
+          SAFARI_LINKS: ${{ inputs.safari_links && '1' || '0' }}
+        run: make release PIXIE="$PIXIE" CLOVER="$CLOVER" EEVEE_ICONS="$EEVEE_ICONS" SAFARI_LINKS="$SAFARI_LINKS"
 
       - uses: actions/upload-artifact@v5
         if: inputs.upload_method != 'filebin'

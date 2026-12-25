@@ -177,6 +177,9 @@ static void draw(SGRMiniature kind, CGSize page) {
             gradient([UIColor colorWithWhite:0 alpha:0], UIColor.blackColor, page.height * 0.42, page.height * 0.68);
             head(page);
             break;
+        case SGRMiniatureTracks:
+            for (int i = 0; i < 4; i++) bar(part(page, 12, 13 + i * 21, i % 2 ? 50 : 68, 5), 0.45);
+            break;
         case SGRMiniatureTrackNumbers:
             for (int i = 0; i < 4; i++) {
                 CGFloat y = 11 + i * 21;
@@ -202,23 +205,48 @@ static void draw(SGRMiniature kind, CGSize page) {
                 bar(part(page, 26, y + 8.5, i % 2 ? 24 : 32, 5), 0.95);
             }
             break;
-        case SGRMiniatureNote:
+        case SGRMiniatureNoNote:
+        case SGRMiniatureNote: {
+            BOOL note = kind == SGRMiniatureNote;
             art(part(page, 30, 8, 40, 40 * page.width / page.height), page.width * 0.04);
-            for (int i = 0; i < 3; i++) bar(part(page, 12, 44 + i * 7, 76, 3), 0.25);
-            // The note: a paragraph, brighter than the tracks above it.
-            for (int i = 0; i < 4; i++) bar(part(page, 12, 70 + i * 6, i == 3 ? 46 : 76, 3), 0.95);
+            // The note: a paragraph, brighter than the tracks under it.
+            if (note) for (int i = 0; i < 4; i++) bar(part(page, 12, 44 + i * 6, i == 3 ? 46 : 76, 3), 0.95);
+            for (int i = note ? 4 : 0; i < 7; i++) bar(part(page, 12, 44 + i * 7, 76, 3), 0.25);
             break;
-        case SGRMiniatureDiscCover: {
+        }
+        case SGRMiniatureDiscCover:
+        case SGRMiniatureVinylCover: {
             CGFloat side = 47 * page.width / page.height;
             CGRect disc = part(page, 48, 12, 47, side);
-            art(disc, disc.size.width / 2);
-            // Darker than the cover, with the clear ring round a disc's hole and an edge of light.
-            oval(disc, [UIColor colorWithWhite:0 alpha:0.35]);
-            oval(CGRectInset(disc, disc.size.width * 0.36, disc.size.width * 0.36), white(0.75));
-            oval(CGRectInset(disc, disc.size.width * 0.43, disc.size.width * 0.43), UIColor.blackColor);
-            [white(0.6) setStroke];
-            [[UIBezierPath bezierPathWithOvalInRect:CGRectInset(disc, 0.5, 0.5)] stroke];
-            // The cover's shadow parts it from the disc, which has the same picture.
+            if (kind == SGRMiniatureVinylCover) {
+                // Black with a groove, its label and the spindle's hole.
+                oval(disc, white(0.1));
+                [white(0.3) setStroke];
+                [[UIBezierPath bezierPathWithOvalInRect:CGRectInset(disc, disc.size.width * 0.14, disc.size.width * 0.14)] stroke];
+                CGRect label = CGRectInset(disc, disc.size.width * 0.29, disc.size.width * 0.29);
+                art(label, label.size.width / 2);
+                oval(CGRectInset(disc, disc.size.width * 0.47, disc.size.width * 0.47), UIColor.blackColor);
+                [white(0.6) setStroke];
+                [[UIBezierPath bezierPathWithOvalInRect:CGRectInset(disc, 0.5, 0.5)] stroke];
+            } else {
+                // Bare silver with a rainbow across it, the clear ring round a disc's hole and an edge of light.
+                oval(disc, white(0.6));
+                CGPoint middle = CGPointMake(CGRectGetMidX(disc), CGRectGetMidY(disc));
+                for (int i = 0; i < 12; i++) {
+                    for (CGFloat at = 1.1 * M_PI; at < 3 * M_PI; at += M_PI) {
+                        UIBezierPath *wedge = [UIBezierPath bezierPath];
+                        [wedge moveToPoint:middle];
+                        [wedge addArcWithCenter:middle radius:disc.size.width / 2 startAngle:at + i * 0.05 endAngle:at + (i + 1) * 0.05 clockwise:YES];
+                        [[UIColor colorWithHue:i / 12.0 saturation:0.6 brightness:1 alpha:0.8] setFill];
+                        [wedge fill];
+                    }
+                }
+                oval(CGRectInset(disc, disc.size.width * 0.36, disc.size.width * 0.36), white(0.75));
+                oval(CGRectInset(disc, disc.size.width * 0.43, disc.size.width * 0.43), UIColor.blackColor);
+                [white(0.6) setStroke];
+                [[UIBezierPath bezierPathWithOvalInRect:CGRectInset(disc, 0.5, 0.5)] stroke];
+            }
+            // The cover's shadow parts it from the disc.
             CGContextRef context = UIGraphicsGetCurrentContext();
             CGContextSaveGState(context);
             CGContextSetShadowWithColor(context, CGSizeMake(1, 0), page.width * 0.05, UIColor.blackColor.CGColor);

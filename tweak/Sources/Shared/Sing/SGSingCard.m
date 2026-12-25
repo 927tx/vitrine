@@ -99,7 +99,7 @@ static CGFloat height(float rms) {
 }
 
 - (void)setAndSend:(float)level {
-    level = roundf(level / kLevelStep) * kLevelStep;
+    level = fmaxf(0, fminf(2, roundf(level / kLevelStep) * kLevelStep));
     if (level == _level) return;
     // A tick at each stop the segments below name.
     if (floorf(level) != floorf(_level) || level == 2) [_feedback selectionChanged];
@@ -172,19 +172,19 @@ static CGFloat height(float rms) {
     if (!(self = [super initWithFrame:frame])) return nil;
     _card = [UIView new];
     _card.backgroundColor = SGCardBackground();
-    _card.layer.cornerRadius = 26;
+    _card.layer.cornerRadius = SGCardRadius;
     _card.layer.cornerCurve = kCACornerCurveContinuous;
     _card.clipsToBounds = YES;
     [self addSubview:_card];
 
     _title = [SGMarqueeLabel new];
-    _title.font = [UIFontMetrics.defaultMetrics scaledFontForFont:[UIFont systemFontOfSize:20 weight:UIFontWeightSemibold] maximumPointSize:26];
+    _title.font = SGPageFont(20, YES);
     _title.textColor = UIColor.whiteColor;
     _artist = [SGMarqueeLabel new];
-    _artist.font = [UIFontMetrics.defaultMetrics scaledFontForFont:[UIFont systemFontOfSize:15] maximumPointSize:20];
+    _artist.font = SGPageFont(15, NO);
     _artist.textColor = SGGrey();
     _state = [UILabel new];
-    _state.font = [UIFontMetrics.defaultMetrics scaledFontForFont:[UIFont systemFontOfSize:13 weight:UIFontWeightMedium] maximumPointSize:18];
+    _state.font = SGTitleFont();
     // The song element reads them out.
     for (UIView *label in @[_title, _artist, _state]) {
         label.isAccessibilityElement = NO;
@@ -198,7 +198,7 @@ static CGFloat height(float rms) {
     _rest = [CAShapeLayer layer];
     _rest.strokeColor = [UIColor colorWithWhite:1 alpha:0.38].CGColor;
     _vocals = [CAShapeLayer layer];
-    _vocals.strokeColor = SGGreen().CGColor;
+    _vocals.strokeColor = SGAccentMark().CGColor;
     _vocals.lineWidth = 2.5;
     _rest.lineWidth = 1.5;
     for (CAShapeLayer *line in @[_rest, _vocals]) {
@@ -252,24 +252,26 @@ static CGFloat height(float rms) {
 }
 
 - (CGSize)sizeThatFits:(CGSize)size {
-    CGFloat stops = MAX(36, [_stops sizeThatFits:CGSizeMake(size.width, 0)].height);
+    UIEdgeInsets sides = SGPageColumnSides(self);
+    CGFloat stops = SGFitSegments(_stops, size.width - sides.left - sides.right - 32);
     CGFloat text = _title.font.lineHeight + _artist.font.lineHeight + _state.font.lineHeight;
     return CGSizeMake(size.width, 12 + MAX(kCardHeight, text + 168) + 12 + stops + 8);
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGFloat width = self.bounds.size.width, side = 16;
-    CGFloat stopsHeight = MAX(36, [_stops sizeThatFits:CGSizeMake(width, 0)].height);
+    UIEdgeInsets sides = SGPageColumnSides(self);
+    CGFloat width = self.bounds.size.width - sides.left - sides.right, side = 16;
+    CGFloat stopsHeight = SGFitSegments(_stops, width - 2 * side);
     CGFloat cardHeight = self.bounds.size.height - 12 - 12 - stopsHeight - 8;
-    _card.frame = CGRectMake(side, 12, width - 2 * side, cardHeight);
-    _stops.frame = CGRectMake(side, CGRectGetMaxY(_card.frame) + 12, width - 2 * side, stopsHeight);
+    _card.frame = CGRectMake(sides.left + side, 12, width - 2 * side, cardHeight);
+    _stops.frame = CGRectMake(sides.left + side, CGRectGetMaxY(_card.frame) + 12, width - 2 * side, stopsHeight);
     CGFloat inner = _card.bounds.size.width, textWidth = inner - 2 * kInset - kColumn - 12;
     _column.frame = CGRectMake(inner - kInset - kColumn, kInset, kColumn, cardHeight - 2 * kInset);
     CGFloat y = kInset + 2;
     for (UIView *label in @[_title, _artist, _state]) {
         CGFloat lineHeight = [(UIFont *)[label valueForKey:@"font"] lineHeight];
-        label.frame = CGRectMake(kInset + 2, y, textWidth, lineHeight);
+        label.frame = CGRectMake(kInset, y, textWidth, lineHeight);
         y += lineHeight + (label == _artist ? 6 : 1);
     }
     _play.frame = CGRectMake(kInset, cardHeight - kInset - 48, 48, 48);
@@ -324,7 +326,7 @@ static CGFloat height(float rms) {
     }
     if (SGSingStatusDetail()) words = [words stringByAppendingString:@"  ⓘ"];
     if (![_state.text isEqualToString:words]) _state.text = words;
-    _state.textColor = state == SGSingStateSinging ? SGGreen() : state == SGSingStateFailed || state == SGSingStateHot ? UIColor.systemOrangeColor : SGGrey();
+    _state.textColor = state == SGSingStateSinging ? SGAccentMark() : state == SGSingStateFailed || state == SGSingStateHot ? UIColor.systemOrangeColor : SGGrey();
 
     BOOL playing = player && !player.isPaused;
     if (![_play imageForState:UIControlStateNormal] || _play.tag != playing) {
@@ -412,7 +414,7 @@ static CGFloat height(float rms) {
     [CATransaction setDisableActions:!settle];
     if (settle) [CATransaction setAnimationDuration:0.4];
     // Calm also in color: the vocals' line dims while there is nothing to trace.
-    _vocals.strokeColor = [SGGreen() colorWithAlphaComponent:heard ? 1 : 0.35].CGColor;
+    _vocals.strokeColor = [SGAccentMark() colorWithAlphaComponent:heard ? 1 : 0.35].CGColor;
     _vocals.path = [self pathFor:vocals count:kHistory + 1 step:step].CGPath;
     _rest.path = [self pathFor:rest count:kHistory + 1 step:step].CGPath;
     for (CAShapeLayer *line in @[_rest, _vocals]) line.transform = CATransform3DMakeTranslation(atRest, 0, 0);
@@ -461,13 +463,15 @@ static CGFloat height(float rms) {
     NSString *detail = SGSingStatusDetail();
     if (!detail) return;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Karaoke") message:detail preferredStyle:UIAlertControllerStyleAlert];
-    if (SGSingCurrentState() == SGSingStateFailed) {
+    BOOL retries = SGSingCanRetry();
+    if (retries) {
         [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Try again") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
             SGSetSingOn(NO);
             SGSetSingOn(YES);
         }]];
     }
-    [alert addAction:[UIAlertAction actionWithTitle:SGL(SGSingCurrentState() == SGSingStateFailed ? @"Cancel" : @"OK") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:SGL(retries ? @"Cancel" : @"OK") style:UIAlertActionStyleCancel handler:nil]];
+    SGPresentDark(alert);
     [SGTopController() presentViewController:alert animated:YES completion:nil];
 }
 

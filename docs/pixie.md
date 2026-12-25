@@ -13,7 +13,7 @@ repository root. Mod Settings and the native and redesigned looks are described 
 
 ## Where people find it
 
-- **Mod Settings.** Its last row, Pixie Download Manager, opens Pixie's page (Pixie 1.5). Its sections are
+- **Mod Settings.** The row Pixie Download Manager, under More beside About and Clover, opens Pixie's page (Pixie 1.5). Its sections are
   Download and Offline Backup (the Downloads row: Spotify's Offline access switch, with the backup's track
   count; the section is hidden when the build has no Offline Backup), Export (the export format and Downloaded tracks; hidden while Offline access is off), Lyrics (when
   the build has offline lyrics), Troubleshooting and About. Troubleshooting holds quotas and licenses, offline devices and
@@ -35,6 +35,11 @@ repository root. Mod Settings and the native and redesigned looks are described 
 - **Banners.** The result of every Pixie action shows in a glass banner at the top of the screen,
   with a vibration (`src/UI/PixieFeedback.m`, `SAPShowBanner`). The vibration follows Vitrine's
   Vibrations > Controls switch. Questions and confirmations use alerts.
+- **Look.** Pixie's settings pages and Downloaded tracks look like Mod Settings' own pages, in the native and the
+  redesigned look. Vitrine's functions draw them (`tweak/Sources/Settings/SGPageStyle.h`, `SGPage.h`): the colors, fonts,
+  cards, squares, switches, headings, notes and the question before something is erased. `src/UI/VitrineLook.{h,m}` finds
+  them with `dlsym`, so a change to Mod Settings shows in Pixie too. If one of them is missing, or Pixie runs without
+  Vitrine, the pages keep a plain system look. `harness/pixie-settings` shows every page without Spotify.
 - **Languages.** Pixie's text goes through `SAPT()` (`src/UI/Localization.m`). It looks up Vitrine's
   translation function `SGL` with `dlsym`, so Pixie follows the app language chosen in Mod Settings.
   Pixie's translations are lines in Vitrine's language tables (`tweak/Sources/Core/Languages/`), and
@@ -140,6 +145,10 @@ that list from `targets/spotify-9.1.90.json`. A new source file goes in the list
 
 Pixie builds with `-fvisibility=hidden`, so a Pixie function that Vitrine finds with `dlsym` must be
 declared with `__attribute__((visibility("default")))`.
+
+The other way round, Pixie finds Vitrine's functions by name. `scripts/check-pixie.py` reads those names from Pixie's
+source and stops a `--pixie` build when the tweak no longer has one. A new function for the look goes in the list in
+`src/UI/VitrineLook.h`.
 
 With a discovered profile, three diagnostic features stay off until someone checks their layouts on
 that build: the queue flag readout, the audio source graph, and a provider lookup used only by tests.
@@ -253,10 +262,14 @@ songs have saved lyrics and their size, and deletes them all. It talks to Vitrin
   from Spotify, and a track's title and artist from Spotify's metadata (`SAPFetchOfflineLyricsMetadata`).
 - `tweak/Sources/Shared/Pixie/OfflineLyrics.x` listens for those notifications. It asks Vitrine's lyrics sources for
   one track at a time, in the order set under Lyrics sources in Mod Settings. A track no source has is logged and
-  skipped; it is asked again only when the song is downloaded again or from the Lyrics page. When the sources
+  skipped; it is asked again only when the song is downloaded again or from the Lyrics page. A track whose request
+  failed is not skipped: it is asked again at the next launch, or once the network is back after it was gone. With no
+  network nothing is asked. Cancel on the Lyrics page takes the song being asked for off the list too, and lyrics that
+  still arrive for it are saved (`harness/pixie-lyrics/`). When the sources
   change (another order, another source, word timing, Spicy Lyrics' key), every song with saved lyrics is asked
   again with the new ones; the old lines stay until new ones are saved, and stay for good where the new sources
-  have none. A refresh cut short goes on at the next launch (`spotifyglass.pixieOfflineLyricsRefresh`).
+  have none. The songs still to ask are kept for the next launch
+  (`spotifyglass.pixieOfflineLyricsRefresh`).
 - Offline, Spotify reads a downloaded song's lyrics from the table and sends no request, so the player's lines (and
   the redesigned player's lyrics button) would never come. In a build with offline lyrics (`SGPixieOfflineLyricsOn`),
   `KaraokeSource.x` asks for the playing track's lines on each track change, and when no source answers it reads back the lines saved for that song

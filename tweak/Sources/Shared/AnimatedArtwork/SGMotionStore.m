@@ -1,12 +1,15 @@
 // Remote videos kept as local files in Caches/Vitrine/Motion, named by a hash of their address, and the
 // videos the mod makes, named by a hash of their key. A video asked for again while it downloads joins the
-// download in flight. The folder keeps the newest kFiles.
+// download in flight. The folder keeps the clips used last, up to kBytes, and those in use (SGMotionHold).
 #import <AVFoundation/AVFoundation.h>
 #import <CommonCrypto/CommonDigest.h>
 #import "Core/SGCore.h"
+#import "Core/SGFolderLimit.h"
 #import "AnimatedArtwork.h"
 
-static const NSUInteger kFiles = 40;
+// About 70 clips: 40 took 101 and 121 MB in two simulators used for weeks, the largest 14 MB (2026-12-23).
+static const unsigned long long kBytes = 200 * 1000 * 1000;
+static const NSTimeInterval kPartialLife = 3600;
 
 static NSURL *folder(void) {
     static NSURL *url;
@@ -28,6 +31,33 @@ static NSURL *localFor(NSString *key) {
     return [folder() URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"mp4"]];
 }
 
+// A file in use counts as new, so trim() never takes it for the oldest; nothing for one that is not there.
+static void used(NSURL *file) {
+    [NSFileManager.defaultManager setAttributes:@{NSFileModificationDate: NSDate.date} ofItemAtPath:file.path error:nil];
+}
+
+// Who uses which clip. An owner that goes lets go of its clip.
+static NSMapTable<id, NSString *> *holds(void) {
+    static NSMapTable *holds;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        holds = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality
+                                      valueOptions:NSPointerFunctionsStrongMemory];
+    });
+    return holds;
+}
+
+void SGMotionHold(id owner, NSURL *file) {
+    @synchronized (holds()) {
+        if (file) [holds() setObject:file.lastPathComponent forKey:owner];
+        else [holds() removeObjectForKey:owner];
+    }
+}
+
+static BOOL held(NSURL *file) {
+    @synchronized (holds()) { return [holds().objectEnumerator.allObjects containsObject:file.lastPathComponent]; }
+}
+
 static void trim(void) {
     static dispatch_queue_t trimQueue;
     static dispatch_once_t once;
@@ -37,24 +67,17 @@ static void trim(void) {
     });
     NSURL *dir = folder();
     dispatch_async(trimQueue, ^{
-        NSArray<NSURLResourceKey> *keys = @[NSURLContentModificationDateKey];
-        NSArray<NSURL *> *files = [NSFileManager.defaultManager contentsOfDirectoryAtURL:dir includingPropertiesForKeys:keys
-                                                                                 options:NSDirectoryEnumerationSkipsHiddenFiles error:nil];
-        // The catalog keeps its album answers in this folder too (SGMotionCatalog.m), and they are not videos to trim.
-        NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
-        for (NSURL *file in files) {
-            if ([file.pathExtension isEqualToString:@"plist"]) continue;
-            NSDate *date = nil;
-            [file getResourceValue:&date forKey:NSURLContentModificationDateKey error:nil];
-            [entries addObject:@{@"url": file, @"date": date ?: NSDate.distantPast}];
-        }
-        if (entries.count <= kFiles) return;
-        [entries sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-            return [a[@"date"] compare:b[@"date"]];
-        }];
-        for (NSUInteger i = 0; i + kFiles < entries.count; i++) {
-            [NSFileManager.defaultManager removeItemAtURL:entries[i][@"url"] error:nil];
-        }
+        SGFolderTrim(dir, kBytes, ^BOOL(NSURL *file) {
+            // The catalog keeps its album answers in this folder too (SGMotionCatalog.m), under a limit of their own.
+            if ([file.pathExtension isEqualToString:@"plist"]) return YES;
+            // A clip that the mod writes grows beside its place under this name. One this old was cut off.
+            if ([file.pathExtension isEqualToString:@"partial"]) {
+                NSDate *written = nil;
+                [[NSURL fileURLWithPath:file.path] getResourceValue:&written forKey:NSURLContentModificationDateKey error:nil];
+                return -written.timeIntervalSinceNow < kPartialLife;
+            }
+            return held(file);
+        });
     });
 }
 
@@ -63,8 +86,10 @@ CGFloat SGMotionPixels(void) {
 }
 
 NSURL *SGMotionMadeFile(NSString *key) {
+    NSURL *file = localFor([@"made\n" stringByAppendingString:key]);
+    used(file);
     trim();
-    return localFor([@"made\n" stringByAppendingString:key]);
+    return file;
 }
 
 static NSMutableDictionary<NSURL *, NSMutableArray *> *sg_waiting;
@@ -91,7 +116,7 @@ static void download(NSURL *remote, NSURL *local, NSUInteger retries, BOOL ahead
             [local getResourceValue:&bytes forKey:NSURLFileSizeKey error:nil];
             SGLog(@"motion: %@ kept, %.1f MB", local.lastPathComponent, bytes.doubleValue / 1e6);
         }
-        else SGLog(@"motion: %@ not downloaded (%ld, %@)%@", remote.lastPathComponent, (long)status, error.localizedDescription,
+        else SGLog(@"motion: %@ not downloaded (%ld, %@)%@", remote.lastPathComponent, (long)status, SGErrorCode(error),
                    again ? @", tried again" : @"");
         dispatch_async(dispatch_get_main_queue(), ^{
             BOOL wanted = [sg_wanted containsObject:remote];
@@ -114,6 +139,7 @@ void SGMotionFile(NSURL *remote, BOOL ahead, void (^done)(NSURL *file)) {
     }
     NSURL *local = localFor(remote.absoluteString);
     if ([NSFileManager.defaultManager fileExistsAtPath:local.path]) {
+        used(local);
         done(local);
         return;
     }

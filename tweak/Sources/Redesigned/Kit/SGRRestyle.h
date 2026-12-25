@@ -25,8 +25,8 @@ void SGRSuppress(UIView *view);
 // change current opacity, interaction, accessibility or direct layer animation.
 BOOL SGRSetTemporaryAlphaGuard(UIView *view, BOOL (^guard)(void));
 
-// Filter hits only on this view. Passing nil restores normal hit testing.
-BOOL SGRFilterHitTest(UIView *view, UIView *(^filter)(UIView *hit));
+// Filter hits only on this view, `point` in its own space. Passing nil restores normal hit testing.
+BOOL SGRFilterHitTest(UIView *view, UIView *(^filter)(UIView *hit, CGPoint point));
 
 // Digits of one width in the label, kept through Spotify's own setText:, setAttributedText: and
 // setFont: by a runtime subclass of the instance, like SGRSuppress. Idempotent.
@@ -142,6 +142,19 @@ BOOL SGRHoldContent(UICollectionViewCell *cell, CGRect frame);
 // each of the two starts another pass. On an iPad, opening the player beside a page with such a cell never ended.
 BOOL SGRContentHeld(UICollectionViewCell *cell);
 void SGRReleaseContent(UICollectionViewCell *cell);
+
+// Whether `view` is laid out from the right, as in Arabic.
+BOOL SGRRightToLeft(UIView *view);
+
+// Encore's row in a cell, remembered on it. By class: a loading row, and one of the older kind, has no Encore.ListRow
+// identifier.
+UIView *SGRListRowIn(UIView *cell);
+// The room above and below what that row holds, 8 as Spotify makes it and as it stays at the accessibility text sizes. A
+// row is at least 48 of content, its buttons' height, so this is what gives a row its height; Spotify measures the rest
+// of it. YES when it changed: a cell already measured is to be measured again then.
+BOOL SGRSetRowPadding(UIView *row, CGFloat padding);
+// Whether SGRSetRowPadding set this row's.
+BOOL SGRRowPadded(UIView *row);
 
 // Fires one of Spotify's own buttons the way a tap on it would: the first control under `source`, through
 // SGRFire, and through -accessibilityActivate when that control answers its touches some other way. For a

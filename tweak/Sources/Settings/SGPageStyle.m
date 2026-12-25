@@ -18,8 +18,10 @@ static UIFont *scaled(UIFontTextStyle style, CGFloat size, BOOL bold) {
     return [[UIFontMetrics metricsForTextStyle:style] scaledFontForFont:font];
 }
 
-UIFont *SGTitleFont(void) { return scaled(UIFontTextStyleBody, 13, YES); }
-UIFont *SGHintFont(void) { return scaled(UIFontTextStyleSubheadline, 15, NO); }
+UIFont *SGTitleFont(void) { return scaled(UIFontTextStyleBody, 13, NO); }
+UIFont *SGBoldTitleFont(void) { return scaled(UIFontTextStyleBody, 13, YES); }
+UIFont *SGSearchFont(void) { return scaled(UIFontTextStyleSubheadline, 15, NO); }
+UIFont *SGPageFont(CGFloat size, BOOL bold) { return scaled(UIFontTextStyleBody, size, bold); }
 UIFont *SGSubtitleFont(void) { return scaled(UIFontTextStyleFootnote, 11, NO); }
 UIFont *SGCappedFont(UIFont *font, CGFloat largest) {
     return font.pointSize > largest ? [font fontWithSize:largest] : font;
@@ -45,7 +47,8 @@ CGFloat SGLayOutSliderText(UILabel *title, UILabel *value, UILabel *subtitle, CG
     CGFloat line = ceil(title.font.lineHeight);
     BOOL stacked = SGAccessibilityTextSize();
     title.numberOfLines = stacked ? 0 : 1;
-    value.textAlignment = stacked ? NSTextAlignmentNatural : NSTextAlignmentRight;
+    BOOL rtl = title.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    value.textAlignment = stacked ? NSTextAlignmentNatural : rtl ? NSTextAlignmentLeft : NSTextAlignmentRight;
     if (stacked) {
         CGFloat height = SGTextHeight(title.text, title.font, width);
         title.frame = CGRectMake(x, y, width, height);
@@ -54,8 +57,9 @@ CGFloat SGLayOutSliderText(UILabel *title, UILabel *value, UILabel *subtitle, CG
     } else {
         [value sizeToFit];
         CGFloat valueWidth = MIN(width, MAX(value.bounds.size.width, 44));
-        value.frame = CGRectMake(x + width - valueWidth, y, valueWidth, line);
-        title.frame = CGRectMake(x, y, MAX(1, CGRectGetMinX(value.frame) - x - 8), line);
+        CGFloat titleWidth = MAX(1, width - valueWidth - 8);
+        value.frame = CGRectMake(rtl ? x : x + width - valueWidth, y, valueWidth, line);
+        title.frame = CGRectMake(rtl ? x + width - titleWidth : x, y, titleWidth, line);
     }
     y += line;
     if (subtitle && !subtitle.hidden && subtitle.text.length) {
@@ -111,8 +115,8 @@ UIView *SGNote(NSString *text) {
 void SGFitNote(UITableView *table, UIView *wrapper, CGFloat top, CGFloat bottom) {
     UILabel *label = wrapper.subviews.firstObject;
     label.font = SGSubtitleFont();
-    CGFloat inset = table.layoutMargins.left;
-    CGFloat width = table.bounds.size.width - 2 * inset;
+    CGFloat inset = table.layoutMargins.left + 16;   // the rows' text
+    CGFloat width = table.bounds.size.width - inset - table.layoutMargins.right - 16;
     CGFloat height = ceil([label sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)].height);
     label.frame = CGRectMake(inset, top, width, height);
     CGSize size = CGSizeMake(table.bounds.size.width, top + height + bottom);
@@ -164,6 +168,47 @@ void SGInsetForBars(UITableView *table) {
     table.verticalScrollIndicatorInsets = inset;
 }
 
+static const CGFloat kColumn = 672, kLeastBar = 200;
+
+static BOOL roomy(UIView *view) {
+    UITraitCollection *traits = view.traitCollection;
+    return traits.horizontalSizeClass == UIUserInterfaceSizeClassRegular && traits.verticalSizeClass == UIUserInterfaceSizeClassRegular;
+}
+
+// A closed iPhone Duo, whose controls are down one side. A phone turned on its side has the same room kept on both.
+static BOOL oneSided(UIView *view) {
+    return fabs(view.safeAreaInsets.left - view.safeAreaInsets.right) >= 1;
+}
+
+void SGFitPageColumn(UITableViewController *page) {
+    UITableView *table = page.tableView;
+    UIEdgeInsets added = page.additionalSafeAreaInsets, safe = table.safeAreaInsets;
+    CGFloat side = 0;
+    if (roomy(table)) {
+        CGFloat margin = table.layoutMargins.left - safe.left;   // the system's own, 16 or 20
+        CGFloat room = table.bounds.size.width - (safe.left - added.left) - (safe.right - added.right);
+        side = MAX(0, floor((room - kColumn) / 2 - margin));
+    }
+    if (added.left == side && added.right == side) return;
+    added.left = added.right = side;
+    page.additionalSafeAreaInsets = added;
+}
+
+UIEdgeInsets SGPageColumnSides(UIView *view) {
+    UIEdgeInsets safe = view.safeAreaInsets;
+    return roomy(view) || oneSided(view) ? UIEdgeInsetsMake(0, safe.left, 0, safe.right) : UIEdgeInsetsZero;
+}
+
+BOOL SGPageBarSpan(UIView *host, UITableView *table, CGFloat widest, CGFloat *x, CGFloat *width) {
+    if (!roomy(table) && !oneSided(table)) return NO;
+    UIEdgeInsets margins = table.layoutMargins;
+    CGFloat left = margins.left, right = host.bounds.size.width - margins.right, fold = CGRectGetMaxX(SGFoldIn(host));
+    if (fold > left && right - fold >= kLeastBar) left = fold;
+    *width = MIN(right - left, widest);
+    *x = left == fold ? left : (left + right - *width) / 2;
+    return YES;
+}
+
 // The pages follow the running look's accent color, read here by its key so the page framework depends on no
 // layer: the native look's (Native/Appearance) or the redesign's (Redesigned/Kit/SGRAccent.h).
 static NSString *const kAccentKey = @"spotifyglass.accent";
@@ -188,15 +233,37 @@ UIColor *SGOnAccent(void) {
     return (light + 0.05) / 0.05 >= 1.05 / (light + 0.05) ? UIColor.blackColor : UIColor.whiteColor;
 }
 
+static BOOL showsOnCard(UIColor *color, CGFloat least) {
+    return (SGLuminance(color) + 0.05) / (SGLuminance(SGCardBackground()) + 0.05) >= least;
+}
+
 UIColor *SGAccentMark(void) {
-    CGFloat contrast = (SGLuminance(SGGreen()) + 0.05) / (SGLuminance(SGCardBackground()) + 0.05);
-    return contrast >= (UIAccessibilityDarkerSystemColorsEnabled() ? 4.5 : 3) ? SGGreen() : UIColor.whiteColor;
+    return showsOnCard(SGGreen(), UIAccessibilityDarkerSystemColorsEnabled() ? 4.5 : 3) ? SGGreen() : UIColor.whiteColor;
+}
+
+UIColor *SGAccentFill(void) {
+    UIColor *accent = SGGreen();
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    [accent getRed:&r green:&g blue:&b alpha:&a];
+    for (CGFloat white = 0; white < 1; white += 0.05) {
+        UIColor *fill = white == 0 ? accent : [UIColor colorWithRed:r + (1 - r) * white green:g + (1 - g) * white blue:b + (1 - b) * white alpha:1];
+        if (showsOnCard(fill, 3)) return fill;
+    }
+    return accent;
 }
 
 // The dark appearance's system red, and its grouped background and the cards on it, whichever look runs.
 UIColor *SGRed(void) { return [UIColor colorWithRed:0xFF / 255.0 green:0x45 / 255.0 blue:0x3A / 255.0 alpha:1]; }
 UIColor *SGPageBackground(void) { return UIColor.blackColor; }
 UIColor *SGCardBackground(void) { return [UIColor colorWithRed:0x1C / 255.0 green:0x1C / 255.0 blue:0x1E / 255.0 alpha:1]; }
+
+const CGFloat SGCardRadius = 26;
+
+void SGDressTable(UITableView *table) {
+    table.backgroundColor = SGPageBackground();
+    table.separatorColor = [UIColor colorWithWhite:1 alpha:0.1];
+    table.sectionHeaderTopPadding = 0;
+}
 
 // 29pt with a 7pt continuous corner and the glyph at 16pt, the size Settings draws its own; a row's title
 // starts 13pt after it, as before the tiles grew, so the pages' own separator insets still line up.
@@ -225,22 +292,72 @@ UIImage *SGTileImage(NSString *symbol) {
 }
 
 UIImageView *SGChevronView(void) {
-    return SGSymbolView(@"chevron.right", 13, UIImageSymbolWeightBold, 16);
+    UIImageView *view = SGSymbolView(@"chevron.forward", 13, UIImageSymbolWeightSemibold, 16);
+    // The dark appearance's tertiary label, whatever appearance the view inherits.
+    view.tintColor = [UIColor colorWithRed:0xEB / 255.0 green:0xEB / 255.0 blue:0xF5 / 255.0 alpha:UIAccessibilityDarkerSystemColorsEnabled() ? 0.55 : 0.3];
+    return view;
 }
 
-CGFloat SGSectionHeaderHeight(void) { return MAX(38, ceil(SGSubtitleFont().lineHeight) + 14); }
+UIImageView *SGOutsideArrow(void) {
+    UIImageView *arrow = SGSymbolView(@"arrow.up.right", 13, UIImageSymbolWeightSemibold, 16);
+    arrow.tintColor = SGChevronView().tintColor;
+    return arrow;
+}
+
+static const CGFloat kValueMaxWidth = 170;
+
+UILabel *SGValueLabel(NSString *value) {
+    UILabel *label = [UILabel new];
+    label.font = SGTitleFont();
+    label.textColor = SGGrey();
+    label.text = value;
+    [label sizeToFit];
+    return label;
+}
+
+UIView *SGValueAndChevron(NSString *text) { return SGLabelAndChevron(SGValueLabel(text)); }
+
+UIView *SGLabelAndChevron(UILabel *label) {
+    label.lineBreakMode = NSLineBreakByTruncatingTail;
+    [label sizeToFit];
+    if (label.bounds.size.width > kValueMaxWidth) label.bounds = CGRectMake(0, 0, kValueMaxWidth, label.bounds.size.height);
+    UIImageView *chevron = SGChevronView();
+    CGFloat height = MAX(label.bounds.size.height, chevron.bounds.size.height);
+    UIView *box = [[UIView alloc] initWithFrame:CGRectMake(0, 0, label.bounds.size.width + 6 + chevron.bounds.size.width, height)];
+    label.center = CGPointMake(label.bounds.size.width / 2, height / 2);
+    chevron.center = CGPointMake(box.bounds.size.width - chevron.bounds.size.width / 2, height / 2);
+    [box addSubview:label];
+    [box addSubview:chevron];
+    return box;
+}
+
+CGFloat SGSectionHeaderHeight(void) { return UITableViewAutomaticDimension; }
 const CGFloat SGSectionGap = 20;
 
 // The system stands the switch, the value or the chevron 20pt in on wider iPhones: on the 16pt of the rest of the page here.
 // A plain table's cells go under the notch of a phone on its side, which the safe area leaves out.
 @interface SGPageCell : UITableViewCell
+@property (nonatomic) CGFloat endAlpha;
 @end
 
 @implementation SGPageCell
 - (void)layoutSubviews {
     [super layoutSubviews];
+    [self placeEnd];
+}
+
+// Measuring a row puts its end back on the system's place, and not every measure is followed by a layout.
+- (CGSize)systemLayoutSizeFittingSize:(CGSize)size withHorizontalFittingPriority:(UILayoutPriority)horizontal verticalFittingPriority:(UILayoutPriority)vertical {
+    CGSize fitting = [super systemLayoutSizeFittingSize:size withHorizontalFittingPriority:horizontal verticalFittingPriority:vertical];
+    [self placeEnd];
+    return fitting;
+}
+
+- (void)placeEnd {
     UIView *end = self.accessoryView;
-    if (!end || self.editing) return;
+    if (!end) return;
+    if (end.alpha != self.endAlpha) end.alpha = self.endAlpha;
+    if (self.editing) return;
     CGRect frame = end.frame;
     BOOL mirrored = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
     frame.origin.x = mirrored ? self.safeAreaInsets.left + 16 : self.bounds.size.width - self.safeAreaInsets.right - 16 - frame.size.width;
@@ -248,7 +365,62 @@ const CGFloat SGSectionGap = 20;
 }
 @end
 
-// Every page below draws the same row: a bold 13pt white title over an 11pt gray subtitle in Spotify's typeface,
+void SGSetEndAlpha(UITableViewCell *cell, CGFloat alpha) {
+    if ([cell isKindOfClass:SGPageCell.class]) ((SGPageCell *)cell).endAlpha = alpha;
+    cell.accessoryView.alpha = alpha;
+}
+
+void SGSeparatorFrom(UITableViewCell *cell, CGFloat start) {
+    static CGFloat end;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        end = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil].separatorInset.right;
+        SGLog(@"settings: separators end %g pt before the card", end);
+    });
+    cell.separatorInset = UIEdgeInsetsMake(0, start, 0, end);
+}
+
+static UIFont *segmentFont(NSArray<NSString *> *titles, CGFloat width) {
+    static const CGFloat kSmallest = 11, kPadding = 12;   // a segment's own, both sides
+    UIFont *font = SGTitleFont();
+    CGFloat widest = 0, room = width / MAX((CGFloat)1, titles.count) - kPadding;
+    for (NSString *title in titles) widest = MAX(widest, [title sizeWithAttributes:@{NSFontAttributeName: font}].width);
+    if (room <= 0 || widest <= room) return font;
+    return [font fontWithSize:MAX(kSmallest, floor(font.pointSize * room / widest))];
+}
+
+static CGFloat segmentHeight(UIFont *font) { return MAX(32, ceil(font.lineHeight) + 14); }
+
+CGFloat SGSegmentsHeight(NSArray<NSString *> *titles, CGFloat width) {
+    return segmentHeight(segmentFont(titles, width));
+}
+
+CGFloat SGFitSegments(UISegmentedControl *control, CGFloat width) {
+    NSMutableArray<NSString *> *titles = [NSMutableArray array];
+    for (NSUInteger i = 0; i < control.numberOfSegments; i++) [titles addObject:[control titleForSegmentAtIndex:i] ?: @""];
+    UIFont *font = segmentFont(titles, width);
+    // Called from layout, and setting the same font again would ask for another.
+    if (![[control titleTextAttributesForState:UIControlStateNormal][NSFontAttributeName] isEqual:font]) {
+        control.apportionsSegmentWidthsByContent = NO;
+        [control setTitleTextAttributes:@{NSFontAttributeName: font, NSForegroundColorAttributeName: UIColor.whiteColor} forState:UIControlStateNormal];
+    }
+    return segmentHeight(font);
+}
+
+void SGDressSearchBar(UISearchBar *bar) {
+    bar.searchBarStyle = UISearchBarStyleMinimal;
+    bar.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    bar.keyboardAppearance = UIKeyboardAppearanceDark;
+    bar.tintColor = SGAccentMark();
+    bar.searchTextField.font = SGSearchFont();
+    bar.searchTextField.textColor = UIColor.whiteColor;
+    bar.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    bar.autocorrectionType = UITextAutocorrectionTypeNo;
+}
+
+CGFloat SGSearchBarHeight(void) { return MAX(44, ceil(SGSearchFont().lineHeight) + 22); }
+
+// Every page below draws the same row: a 13pt white title over an 11pt gray subtitle in Spotify's typeface,
 // with an optional symbol in the leading slot.
 void SGFillCell(UITableViewCell *cell, NSString *title, NSString *subtitle, UIColor *color, NSString *symbolName) {
     UIListContentConfiguration *content = [UIListContentConfiguration subtitleCellConfiguration];
@@ -268,9 +440,16 @@ void SGFillCell(UITableViewCell *cell, NSString *title, NSString *subtitle, UICo
         content.imageToTextPadding = 13;
     }
     cell.contentConfiguration = content;
+    SGSeparatorFrom(cell, symbolName ? 48 : 16);
     cell.backgroundColor = SGCardBackground();
     cell.accessoryView = nil;
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
+}
+
+void SGFillActionCell(UITableViewCell *cell, NSString *title, NSString *subtitle, BOOL erases) {
+    SGFillCell(cell, title, subtitle, erases ? SGRed() : SGAccentMark(), nil);
+    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    cell.accessibilityTraits = UIAccessibilityTraitButton;
 }
 
 UIView *SGSectionHeader(UITableView *table, NSString *title) {
@@ -279,16 +458,24 @@ UIView *SGSectionHeader(UITableView *table, NSString *title) {
 
 UIView *SGSectionHeaderAsIs(UITableView *table, NSString *title) {
     UILabel *label = [UILabel new];
-    label.text = title.uppercaseString;
+    label.text = title;
     label.font = SGSubtitleFont();
     label.adjustsFontForContentSizeCategory = YES;
     label.textColor = SGGrey();
-    // On the header's foot, 7pt over the card, however tall Dynamic Type makes the line.
-    CGFloat height = ceil(label.font.lineHeight);
-    label.frame = CGRectMake(16, SGSectionHeaderHeight() - 7 - height, table.bounds.size.width - 32, height);
-    label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, table.bounds.size.width, SGSectionHeaderHeight())];
+    label.numberOfLines = 0;
+    label.translatesAutoresizingMaskIntoConstraints = NO;
+    label.accessibilityTraits = UIAccessibilityTraitHeader;
+    UIView *header = [UIView new];
     [header addSubview:label];
+    // On the header's foot, 7pt over the card, however many lines the text takes.
+    NSLayoutConstraint *trailing = [label.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-16];
+    trailing.priority = UILayoutPriorityRequired - 1;   // the table first lays it out with no width
+    [NSLayoutConstraint activateConstraints:@[
+        [label.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:16], trailing,
+        [label.bottomAnchor constraintEqualToAnchor:header.bottomAnchor constant:-7],
+        [label.topAnchor constraintGreaterThanOrEqualToAnchor:header.topAnchor constant:7],
+        [header.heightAnchor constraintGreaterThanOrEqualToConstant:38],
+    ]];
     return header;
 }
 
@@ -323,8 +510,95 @@ CGFloat SGSectionFooterHeight(UITableView *table, NSString *text) {
 }
 
 UITableViewCell *SGDequeueCell(UITableView *table, NSString *identifier) {
-    return [table dequeueReusableCellWithIdentifier:identifier]
+    SGPageCell *cell = [table dequeueReusableCellWithIdentifier:identifier]
         ?: [[SGPageCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:identifier];
+    if ([cell isKindOfClass:SGPageCell.class]) cell.endAlpha = 1;
+    return cell;
+}
+
+void SGEndWithValue(UITableViewCell *cell, NSString *value) {
+    if (!SGAccessibilityTextSize()) {
+        cell.accessoryView = SGValueAndChevron(value);
+        return;
+    }
+    UIListContentConfiguration *content = (UIListContentConfiguration *)cell.contentConfiguration;
+    content.secondaryText = content.secondaryText.length ? [NSString stringWithFormat:@"%@\n%@", value, content.secondaryText] : value;
+    cell.contentConfiguration = content;
+    cell.accessoryView = SGChevronView();
+}
+
+UIButton *SGMenuButton(NSString *title, NSString *value, NSArray<UIMenuElement *> *items) {
+    UIButtonConfiguration *look = [UIButtonConfiguration plainButtonConfiguration];
+    NSString *shown = SGAccessibilityTextSize() ? nil : value;   // under the title instead
+    look.attributedTitle = shown ? [[NSAttributedString alloc] initWithString:shown attributes:@{NSFontAttributeName: SGTitleFont()}] : nil;
+    look.titleLineBreakMode = NSLineBreakByTruncatingTail;
+    look.image = [UIImage systemImageNamed:@"chevron.up.chevron.down" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightSemibold]];
+    look.imagePlacement = NSDirectionalRectEdgeTrailing;
+    look.imagePadding = 5;
+    look.baseForegroundColor = SGGrey();
+    look.contentInsets = NSDirectionalEdgeInsetsMake(14, 12, 14, 0);
+    UIButton *button = [UIButton buttonWithConfiguration:look primaryAction:nil];
+    button.menu = [UIMenu menuWithChildren:items];
+    button.showsMenuAsPrimaryAction = YES;
+    button.accessibilityLabel = title;
+    button.accessibilityValue = value;
+    [button sizeToFit];
+    // As much of the row as a value before a chevron takes; the insets and the arrows are the rest.
+    CGFloat most = kValueMaxWidth + 30;
+    if (button.bounds.size.width > most) button.bounds = CGRectMake(0, 0, most, button.bounds.size.height);
+    return button;
+}
+
+void SGEndWithMenu(UITableViewCell *cell, UIView *end, NSString *value) {
+    cell.accessoryView = end;
+    if (!SGAccessibilityTextSize()) return;
+    UIListContentConfiguration *content = (UIListContentConfiguration *)cell.contentConfiguration;
+    content.secondaryText = value;
+    cell.contentConfiguration = content;
+}
+
+// The ⓘ before a row's switch, menu, value or chevron.
+@interface SGInfoBox : UIView
+@property (nonatomic, strong) UIView *end;
+@end
+
+@implementation SGInfoBox
+@end
+
+UIView *SGEndWithoutInfo(UIView *end) {
+    return [end isKindOfClass:SGInfoBox.class] ? ((SGInfoBox *)end).end : end;
+}
+
+UIView *SGWithInfo(UIView *end, void (^tapped)(void)) {
+    static const CGFloat side = 44;   // what it answers a touch in
+    UIButton *info = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImageSymbolConfiguration *symbol = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightRegular];
+    [info setImage:[UIImage systemImageNamed:@"info.circle" withConfiguration:symbol] forState:UIControlStateNormal];
+    info.tintColor = SGGrey();
+    info.accessibilityLabel = SGL(@"About this setting");
+    [info addAction:[UIAction actionWithHandler:^(UIAction *action) { tapped(); }] forControlEvents:UIControlEventTouchUpInside];
+    if ([end isKindOfClass:UISwitch.class]) [end sizeToFit];
+    CGFloat height = MAX(side, end.bounds.size.height);
+    SGInfoBox *box = [[SGInfoBox alloc] initWithFrame:CGRectMake(0, 0, side + end.bounds.size.width, height)];
+    info.frame = CGRectMake(0, (height - side) / 2, side, side);
+    end.frame = CGRectMake(side, (height - end.bounds.size.height) / 2, end.bounds.size.width, end.bounds.size.height);
+    [box addSubview:info];
+    if (end) [box addSubview:end];
+    box.end = end;
+    return box;
+}
+
+static char kGlassSheetKey;
+
+void SGGlassSheet(UINavigationController *sheet) {
+    if (SGBelowiOS26()) return;
+    sheet.view.backgroundColor = UIColor.clearColor;
+    objc_setAssociatedObject(sheet, &kGlassSheetKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+BOOL SGOnGlassSheet(UIViewController *page) {
+    UINavigationController *nav = page.navigationController;
+    return nav && objc_getAssociatedObject(nav, &kGlassSheetKey) != nil;
 }
 
 void SGCheckCell(UITableViewCell *cell, BOOL checked, UIColor *color) {
@@ -379,6 +653,14 @@ UIViewController *SGTopController(void) {
     return top;
 }
 
+void SGAskToErase(NSString *title, NSString *message, NSString *button, void (^then)(void)) {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:button style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) { then(); }]];
+    [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    SGPresentDark(alert);
+    [SGTopController() presentViewController:alert animated:YES completion:nil];
+}
+
 void SGShareFile(NSURL *file, UIActivityViewControllerCompletionWithItemsHandler done) {
     UIViewController *top = SGTopController();
     UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
@@ -402,11 +684,14 @@ BOOL SGIsAlertController(UIViewController *controller) {
 @end
 
 void SGPresentAfterMenu(UIViewController *controller) {
+    SGPresentDark(controller);
     __block int tries = 0;
     __block void (^present)(void);
     present = ^{
         UIViewController *top = SGTopController();
-        if ((top.isBeingDismissed || top.isBeingPresented || top.transitionCoordinator) && ++tries < 20) {
+        // A file picker calls its delegate before it starts to close, and takes what is presented over it along.
+        BOOL picker = [top isKindOfClass:UIDocumentPickerViewController.class];
+        if ((picker || top.isBeingDismissed || top.isBeingPresented || top.transitionCoordinator) && ++tries < (picker ? 100 : 20)) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), present);
             return;
         }
@@ -429,7 +714,6 @@ void SGPresentPopover(UIViewController *panel, UIView *from) {
     popover.permittedArrowDirections = sideways ? UIPopoverArrowDirectionLeft | UIPopoverArrowDirectionRight
                                                 : UIPopoverArrowDirectionUp | UIPopoverArrowDirectionDown;
     popover.delegate = style;
-    SGPresentDark(panel);
     SGPresentAfterMenu(panel);
 }
 
@@ -448,13 +732,19 @@ void SGOfferRestart(NSString *message) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Restart Spotify") message:SGL(message) preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Later") style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Restart now") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { SGRestartSpotify(); }]];
+    SGPresentDark(alert);
     [SGTopController() presentViewController:alert animated:YES completion:nil];
 }
 
 void SGShowNotice(UIViewController *owner, NSString *title, NSString *message) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:SGL(@"OK") style:UIAlertActionStyleCancel handler:nil]];
+    // A picker that has just handed over its pick is still on the owner, or is the top controller itself: UIKit presents
+    // nothing over the first and takes the alert away with the second.
+    if (!owner || owner.presentedViewController) {
+        SGPresentAfterMenu(alert);
+        return;
+    }
     SGPresentDark(alert);
-    UIViewController *presenter = owner ?: SGTopController();
-    [presenter presentViewController:alert animated:YES completion:nil];
+    [owner presentViewController:alert animated:YES completion:nil];
 }

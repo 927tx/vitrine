@@ -16,7 +16,8 @@
 @property (nonatomic, copy) NSString *revision;       // new with each change of the queue
 @property (nonatomic, copy) NSString *context;        // the address of what plays, nil when nothing does
 @property (nonatomic, copy) NSArray<id<SGDJQueued>> *next;
-@property (nonatomic, copy) NSArray<id<SGDJQueued>> *before;    // the song that plays, and those played before it
+@property (nonatomic, strong) id<SGDJQueued> current;           // the song that plays
+@property (nonatomic, copy) NSArray<id<SGDJQueued>> *before;    // that one and those played before it, in any order
 @property (nonatomic, readonly) NSSet<NSString *> *played;      // their uids
 @end
 
@@ -54,6 +55,12 @@
 - (void)listenerSet:(NSArray<NSArray<NSString *> *> *)songs revision:(NSString *)revision;
 // How many of the session's songs are to come; NSNotFound while that is not known, and once another session was asked for.
 - (void)left:(void (^)(NSUInteger left))done;
-// Puts a set behind the session's songs. Answers once: whether it is in the queue.
-- (void)add:(NSArray<id<SGDJQueued>> *)songs to:(NSString *)context done:(void (^)(BOOL added))done;
+// Puts a set behind the session's songs, or in the place of those to come (`replacing`). Answers once: whether it is in the queue.
+- (void)add:(NSArray<id<SGDJQueued>> *)songs to:(NSString *)context replacing:(BOOL)replacing done:(void (^)(BOOL added))done;
+// Of the session's songs to come only these addresses stay in the queue. Answers once: whether the others are out. They stay when one of them plays
+// by then.
+- (void)leave:(NSSet<NSString *> *)songs in:(NSString *)context done:(void (^)(BOOL out))done;
+// Makes `song` the next one, and behind it comes the song that plays, the one with `uid`, once more: after a skip the queue goes on as it does now.
+// Answers once: the uid that `song` has there, or nil when another song plays by then or Spotify refuses.
+- (void)bringBack:(NSString *)song over:(NSString *)uid in:(NSString *)context done:(void (^)(NSString *uid))done;
 @end

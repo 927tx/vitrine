@@ -96,6 +96,8 @@ SGModelStore *SGSingModels(void) {
     return store;
 }
 
+__attribute__((constructor)) static void registerStore(void) { SGModelRegister(@"Sing", SGSingModels); }
+
 SGSingModelKind SGSingChosenModel(void) { return SGSingModels().chosen; }
 // Sing.x loads it in place of the one before, or lets that one go if this one is not here.
 void SGSetSingChosenModel(SGSingModelKind kind) { SGSingModels().chosen = kind; }
@@ -118,6 +120,31 @@ NSArray<NSURL *> *SGSingModelURLs(void) {
         old = SGModelFilesIn(oldFolder(), kOldFiles, sizeof kOldFiles / sizeof kOldFiles[0]);
     }
     return old ? @[oldFolder()] : nil;
+}
+
+NSString *SGSingModelIdentity(NSArray<NSURL *> *urls) {
+    static NSArray<NSURL *> *last;
+    static NSString *identity;
+    if (!urls || [urls isEqual:last]) return urls ? identity : nil;
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (NSURL *url in urls) {
+        NSString *name = nil;
+        // One downloaded is known by its files' checksums.
+        for (size_t i = 0; i < sizeof kModels / sizeof kModels[0]; i++) {
+            if (kModels[i].partCount || ![url.path isEqualToString:[SGSingModels().folder URLByAppendingPathComponent:kModels[i].folder].path]) continue;
+            NSMutableString *sums = [NSMutableString string];
+            for (int f = 0; f < kModels[i].count; f++) [sums appendString:[@(kModels[i].files[f].sha256) substringToIndex:16]];
+            name = sums;
+        }
+        if (!name) {
+            // The old one, and a copy put there by hand, by its weights' size and date.
+            NSDictionary *weights = [NSFileManager.defaultManager attributesOfItemAtPath:[url URLByAppendingPathComponent:@"weights/weight.bin"].path error:nil];
+            name = [NSString stringWithFormat:@"%@ %llu %.0f", url.lastPathComponent, weights.fileSize, weights.fileModificationDate.timeIntervalSince1970];
+        }
+        [names addObject:name];
+    }
+    last = urls;
+    return identity = [names componentsJoinedByString:@"+"];
 }
 
 NSURL *SGSingModelURL(void) { return SGSingModelURLs().firstObject; }
@@ -148,13 +175,14 @@ void SGSingRemoveOldModel(void) {
     if (old) SGLog(@"sing: the old voice model (separator.mlmodelc) is deleted, %@ freed; the full model is separator-ane.mlmodelc", size);
     else if (left) SGLog(@"sing: what the old voice model's download left is deleted, %@ freed", size);
     // Which model is in use: a FLEX build's dev copy of the new one comes before the old, and the other models need neither.
-    if (there && !replaced) {
+    // Asked on the main thread, which the store is for: at launch this runs on another.
+    if (there && !replaced) dispatch_async(dispatch_get_main_queue(), ^{
         SGLog(SGSingModelUpdateAvailable()
               ? @"sing: the old voice model (separator.mlmodelc) is kept until separator-ane.mlmodelc is downloaded, and Karaoke runs on it, on the CPU alone"
               : SGSingChosenModel() != SGSingModelFull
               ? @"sing: the old voice model (separator.mlmodelc) is kept until separator-ane.mlmodelc is downloaded; Voice model is another, so it is not in use"
               : @"sing: the old voice model (separator.mlmodelc) is kept until separator-ane.mlmodelc is downloaded; the dev copy is in use");
-    }
+    });
 }
 
 BOOL SGSingModelUpdateAvailable(void) {

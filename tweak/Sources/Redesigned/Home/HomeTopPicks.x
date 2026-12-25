@@ -62,7 +62,7 @@ static BOOL sg_showHeading;
 static CGFloat targetWidth(void) {
     // On a phone on its side a share of the page is a card taller than the screen.
     if (SGRSidewaysWidth(sg_containerWidth)) return kLargeCard;
-    return MIN(round(sg_containerWidth * kCardShare), kWidestCard);
+    return MAX(kLargeCard, MIN(round(sg_containerWidth * kCardShare), kWidestCard));
 }
 
 // The large shelf's heading goes, and the band it took with it, unless Show Top picks heading keeps both. Its
@@ -105,7 +105,8 @@ static UICollectionViewCompositionalLayoutSectionProvider wrapped(UICollectionVi
         sg_cardWidth = sg_cardGrow = 0;
         NSCollectionLayoutSection *made = provider(section, environment);
         if (sg_enlarging && made && !sg_showHeading) headingAside(made, layout);
-        if (layout && sg_cardGrow > 0) objc_setAssociatedObject(layout, &kGrowKey, @(sg_cardGrow), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        // 0 is an answer too: at the accessibility text sizes Spotify's own cards are as wide, and the cell takes their height.
+        if (layout && sg_cardWidth > 0) objc_setAssociatedObject(layout, &kGrowKey, @(sg_cardGrow), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         sg_enlarging = was;
         sg_cardWidth = wasWidth;
         sg_cardGrow = wasGrow;
@@ -562,21 +563,21 @@ UIControl *SGRHomeTopPicksShowAll(NSString **title) {
 
 #pragma mark - the large card
 
-static char kPartsKey, kCoverKey, kShownKey;
+static char kPartsKey, kCoverKey, kShownKey, kItemKey, kBareKey;
 CGFloat SGRHomeCardRadius = 16;
 
 @interface SGRLargeCardParts : NSObject
 @property (nonatomic, strong) UIView *surface;
 @property (nonatomic, strong) UIImageView *cover;   // the Kit's, edge to edge at the card's top
 @property (nonatomic, strong) UILabel *lead, *second;
+@property (nonatomic, strong) UIColor *tint;   // the shown cover's color, once it is read
 @property (nonatomic, copy) NSArray<UILabel *> *theirs;   // Spotify's labels made transparent, to bring back
 @end
 @implementation SGRLargeCardParts
 @end
 
-static UILabel *footerLabel(UIFont *font, UIColor *color) {
+static UILabel *footerLabel(UIColor *color) {
     UILabel *label = [UILabel new];
-    label.font = font;
     label.textColor = color;
     label.lineBreakMode = NSLineBreakByTruncatingTail;
     label.userInteractionEnabled = NO;
@@ -632,21 +633,52 @@ static BOOL isFirstCard(UIView *card) {
     return path && path.item == 0;
 }
 
+// How long a new item's cover may take before the color of the item before goes: until then the page would go black between.
+static const NSTimeInterval kCoverWait = 2;
+
 static void tintCard(UIView *card, UIImageView *cover) {
     SGRLargeCardParts *parts = objc_getAssociatedObject(card, &kPartsKey);
     UIImage *image = cover.image;
     if (!parts) return;
     SGRHomeFridayCardChanged(card, image);
+    // A cover Spotify is loading again (back on Home) has no image for a moment: the colors stay until it comes,
+    // rather than the card and the page going black between. A card reused for an item with no picture has another name:
+    // it shows Spotify's placeholder, on no color of the item before.
+    NSString *item = card.accessibilityLabel, *was = objc_getAssociatedObject(card, &kItemKey);
+    BOOL bare = !image && item != was && ![item isEqualToString:was];
+    if (image && item != was && ![item isEqualToString:was]) objc_setAssociatedObject(card, &kItemKey, item, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    UIView *holder = cover.superview;
+    if (holder.alpha != (bare ? 1 : 0)) holder.alpha = bare ? 1 : 0;
     if (!SGEnabled(SGRKeyHomeTopPicksColour)) {
         objc_setAssociatedObject(card, &kShownKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         setColor(parts, nil, NO);
         if (isFirstCard(card)) SGRHomeSetPageTint(nil);
         return;
     }
-    // A cover Spotify is loading again (back on Home) has no image for a moment: the colors stay until it comes,
-    // rather than the card and the page going black between.
+    NSString *name = item ?: @"";
+    if (bare && objc_getAssociatedObject(card, &kShownKey) && ![name isEqualToString:objc_getAssociatedObject(card, &kBareKey)]) {
+        objc_setAssociatedObject(card, &kBareKey, name, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        __weak UIView *weakBare = card;
+        __weak UIImageView *weakCover = cover;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kCoverWait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            UIView *late = weakBare;
+            if (!late || ![name isEqualToString:objc_getAssociatedObject(late, &kBareKey)]) return;
+            objc_setAssociatedObject(late, &kBareKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+            SGRLargeCardParts *now = objc_getAssociatedObject(late, &kPartsKey);
+            if (!now || !weakCover || weakCover.image || ![(late.accessibilityLabel ?: @"") isEqualToString:name]) return;
+            objc_setAssociatedObject(late, &kShownKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            now.tint = nil;
+            setColor(now, nil, YES);
+            if (isFirstCard(late)) SGRHomeSetPageTint(nil);
+        });
+    }
     if (!image) return;
-    if (objc_getAssociatedObject(card, &kShownKey) == image) return;
+    if (objc_getAssociatedObject(card, &kShownKey) == image) {
+        // The page lost its color as the shelf was made large again (dropLarge), the card kept its own.
+        if (parts.tint && isFirstCard(card)) SGRHomeSetPageTint(parts.tint);
+        return;
+    }
+    parts.tint = nil;
     objc_setAssociatedObject(card, &kShownKey, image, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UIView *weakCard = card;
     SGRHomeTintForCover(image, ^(UIColor *color) {
@@ -654,6 +686,7 @@ static void tintCard(UIView *card, UIImageView *cover) {
         // A card reused for another cover in the meantime has asked for that one.
         if (!strongCard || objc_getAssociatedObject(strongCard, &kShownKey) != image) return;
         SGRLargeCardParts *now = objc_getAssociatedObject(strongCard, &kPartsKey);
+        now.tint = color;
         if (now) setColor(now, color, YES);
         if (isFirstCard(strongCard)) SGRHomeSetPageTint(color);
     });
@@ -687,8 +720,8 @@ static BOOL styleLargeCard(UIView *card) {
         parts.surface = [UIView new];
         parts.surface.userInteractionEnabled = NO;
         parts.surface.backgroundColor = SGRElevated(UIColor.blackColor);
-        parts.lead = footerLabel(SGRFont(UIFontTextStyleBody, UIFontWeightSemibold, UIContentSizeCategoryLarge), SGRPrimary());
-        parts.second = footerLabel(SGRFont(UIFontTextStyleFootnote, UIFontWeightRegular, UIContentSizeCategoryLarge), SGRSecondary());
+        parts.lead = footerLabel(SGRPrimary());
+        parts.second = footerLabel(SGRSecondary());
         // The cover drawn by the Kit, edge to edge at the card's top: Spotify keeps its own 2pt in on every side (9.1.90),
         // and a transform scaling its holder out to the edges was reset by the stack's later pass. Spotify's image view
         // goes transparent and keeps everything else (the button's touches, its accessibility label, the image the tint
@@ -720,9 +753,8 @@ static BOOL styleLargeCard(UIView *card) {
     if (layer.cornerCurve != kCACornerCurveContinuous) layer.cornerCurve = kCACornerCurveContinuous;
     if (!layer.masksToBounds) layer.masksToBounds = YES;
     // The card's own corners round the cover's top; its bottom meets the footer square. Spotify's holder goes
-    // transparent as a whole: its image view's alpha is Spotify's to fade in as the image loads.
+    // transparent as a whole (tintCard): its image view's alpha is Spotify's to fade in as the image loads.
     if (parts.cover.layer.cornerRadius != 0) parts.cover.layer.cornerRadius = 0;
-    if (holder.alpha != 0) holder.alpha = 0;
     if (parts.cover.image != cover.image) parts.cover.image = cover.image;
 
     if (parts.surface.superview != card) [card insertSubview:parts.surface atIndex:0];
@@ -765,7 +797,17 @@ static BOOL styleLargeCard(UIView *card) {
     // lays the cover out after this pass, so its frame is not the one to go by.
     CGFloat footerTop = card.bounds.size.height - kFooter;
     CGFloat x = kFooterInset, width = MAX(0, card.bounds.size.width - x * 2);
-    CGFloat leadHeight = ceil(parts.lead.font.lineHeight), secondHeight = ceil(parts.second.font.lineHeight);
+    // As large as the footer, whose height is fixed, has room for.
+    UIFont *leadFont = SGRFont(UIFontTextStyleBody, UIFontWeightSemibold, UIContentSizeCategoryExtraExtraLarge);
+    UIFont *secondFont = SGRFont(UIFontTextStyleFootnote, UIFontWeightRegular, UIContentSizeCategoryExtraExtraLarge);
+    if (![parts.lead.font isEqual:leadFont]) parts.lead.font = leadFont;
+    if (![parts.second.font isEqual:secondFont]) parts.second.font = secondFont;
+    // With larger text a line alone takes the second one's room too.
+    BOOL larger = UIContentSizeCategoryCompareToCategory(card.traitCollection.preferredContentSizeCategory, UIContentSizeCategoryLarge) == NSOrderedDescending;
+    NSInteger leadLines = second.length || !larger ? 1 : 2;
+    if (parts.lead.numberOfLines != leadLines) parts.lead.numberOfLines = leadLines;
+    CGFloat leadHeight = ceil(leadLines > 1 ? [parts.lead sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)].height : parts.lead.font.lineHeight);
+    CGFloat secondHeight = ceil(parts.second.font.lineHeight);
     CGRect leadFrame = CGRectMake(x, footerTop + kFooterTop, width, leadHeight);
     CGRect secondFrame = CGRectMake(x, CGRectGetMaxY(leadFrame) + kFooterGap, width, secondHeight);
     if (!CGRectEqualToRect(parts.lead.frame, leadFrame)) parts.lead.frame = leadFrame;

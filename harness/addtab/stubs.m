@@ -11,6 +11,7 @@
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
 
 void SGOpenModSettings(UIView *source) {}
+BOOL SGRSystemTabBarOn(void) { return NO; }   // only an iPhone Duo has that bar
 void SGRRefreshTabBar(void) {}
 void SGRShrinkTabTitles(UIView *bar) {
     for (UIView *sub in bar.subviews) {
@@ -51,3 +52,16 @@ BOOL SGRLegacyTabBarOn(void) { return NO; }
 BOOL SGVitrineDJOn(void) { return YES; }
 void SGTapActionsChanged(void) {}
 void SGTapPerform(NSString *place, SGTapKind kind) {}
+
+// The glass color row (Kit/SGRAccentSwatches.m, Navbar/TabBarColor.m): the accent's value, and the Standard app look.
+NSInteger SGRAccentRGB(void) { return 0x1ED760; }
+const CGFloat SGRBarDim = 0.45;   // Kit/SGRGlass.m
+@class SGRLook;
+SGRLook *SGRLookNow(void) { return nil; }
+
+// NowPlayingBar.x and TabBarMinimize.x: what the mini player's rows say until they are set, as on an iPhone.
+BOOL SGRBarSlim(UIWindow *window) { return YES; }
+BOOL SGRBarCompactByDefault(UIWindow *window) { return YES; }
+void SGRRefreshNowPlayingBar(void) {}
+void SGRSetTabBarMinimized(BOOL minimized, BOOL animated) {}
+void SGRSetTabBarScrollSquish(CGFloat progress, BOOL animated) {}

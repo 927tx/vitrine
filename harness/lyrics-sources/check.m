@@ -10,6 +10,10 @@
 
 #define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "FAILED line %d: %s\n", __LINE__, #cond); exit(1); } } while (0)
 
+// What the mod logged, as the phone driver's build keeps it.
+static NSMutableString *sg_logged;
+void SGLogRemember(NSString *line) { [sg_logged appendFormat:@"%@\n", line]; }
+
 // What the sources reach outside themselves for: the requests, answered by sg_answer.
 @implementation SGLyricsResult
 @end
@@ -25,6 +29,7 @@ void SGLyricsPageLines(NSArray<SGKaraokeLine *> *lines, NSArray<NSNumber *> **st
     *texts = said;
 }
 void SGLyricsNoteReply(NSURLResponse *response, NSError *error) {}
+void SGLyricsNoteRefusal(NSString *source) {}
 NSURL *SGLyricsURL(NSString *base, NSDictionary<NSString *, NSString *> *query) {
     NSURLComponents *url = [NSURLComponents componentsWithString:base];
     NSMutableArray<NSURLQueryItem *> *items = [NSMutableArray array];
@@ -35,6 +40,7 @@ NSURL *SGLyricsURL(NSString *base, NSDictionary<NSString *, NSString *> *query) 
     return url.URL;
 }
 // Musixmatch.m asks these of a local file, which no check here plays.
+SGLyricsQuery *SGLyricsQueryFor(NSString *trackID) { return nil; }
 BOOL SGLocalFileIs(NSString *uri) { return NO; }
 NSDictionary<NSString *, id> *SGLocalFileInfo(NSString *uri) { return nil; }
 static id (^sg_answer)(NSURL *url, id body);
@@ -51,7 +57,11 @@ void SGLyricsGetJSONReply(NSURL *url, NSDictionary *headers, void (^done)(id roo
     NSHTTPURLResponse *reply = status ? [[NSHTTPURLResponse alloc] initWithURL:url statusCode:status HTTPVersion:nil headerFields:nil] : nil;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(sg_delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ done(root, reply); });
 }
-NSString *SGLyricsTranslationLanguage(void) { return nil; }
+static NSString *sg_language;
+NSString *SGLyricsTranslationLanguage(void) { return sg_language; }
+// lyrics-translation has the saved ones.
+void SGLyricsCacheReadTranslations(NSString *trackID, NSString *language, void (^done)(NSDictionary<NSString *, NSString *> *byLine, BOOL expired)) { done(nil, NO); }
+void SGLyricsCacheSaveTranslations(NSString *trackID, NSString *language, NSDictionary<NSString *, NSString *> *byLine) {}
 
 static SGLyricsResult *amllAnswer(NSString *trackID, NSInteger seconds) {
     SGLyricsQuery *query = [SGLyricsQuery new];
@@ -161,10 +171,10 @@ static SGLyricsResult *petitAnswer(SGLyricsQuery *query) {
 
 // LRCLIB reads a Lyricsfile off the main queue and answers back on it, so this runs the main queue
 // until the answer comes. answeredAtOnce says whether it came before the ask returned.
-static SGLyricsResult *lrclibAnswer(SGLyricsQuery *query, BOOL *answeredAtOnce) {
+static SGLyricsResult *lrclibAnswerOf(SGLyricsAsk ask, SGLyricsQuery *query, BOOL *answeredAtOnce) {
     __block SGLyricsResult *got = nil;
     __block BOOL answered = NO;
-    SGLrcLibAsk(query, ^(SGLyricsResult *result) {
+    ask(query, ^(SGLyricsResult *result) {
         CHECK(NSThread.isMainThread);
         got = result;
         answered = YES;
@@ -174,6 +184,10 @@ static SGLyricsResult *lrclibAnswer(SGLyricsQuery *query, BOOL *answeredAtOnce) 
     while (!answered && deadline.timeIntervalSinceNow > 0) [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
     CHECK(answered);
     return got;
+}
+
+static SGLyricsResult *lrclibAnswer(SGLyricsQuery *query, BOOL *answeredAtOnce) {
+    return lrclibAnswerOf(SGLrcLibAsk, query, answeredAtOnce);
 }
 
 static NSString *param(NSURL *url, NSString *name) {
@@ -258,8 +272,164 @@ static void checkLive(NSString *path) {
     CHECK(result.synced && result.karaokeLines.count);
 }
 
+// The sheet of a fixture, its parts named or not.
+static NSArray<SGKaraokeLine *> *sheet(NSString *name) {
+    NSArray<SGKaraokeLine *> *lines = SGTTMLLines([NSString stringWithContentsOfFile:[@FIXTURES stringByAppendingString:name] encoding:NSUTF8StringEncoding error:nil]);
+    CHECK(lines.count);
+    return lines;
+}
+
+static void checkChoruses(void) {
+    // Two that follow each other with a breath between, or overlap, are one.
+    NSDictionary<NSString *, NSArray<NSArray<NSNumber *> *> *> *expected = @{
+        @"both.ttml": @[@[@42178, @77300], @[@109017, @127242], @[@142378, @177416]],
+        @"duet.ttml": @[@[@34430, @53094], @[@80116, @98766], @[@118971, @139510]],
+        @"romanised.ttml": @[@[@85291, @107133], @[@167479, @187695], @[@217838, @239706]],
+        @"translated.ttml": @[@[@83544, @119437], @[@202457, @224510]],
+    };
+    for (NSString *name in expected) {
+        NSArray<SGKaraokeLine *> *lines = sheet(name);
+        NSArray<NSValue *> *choruses = SGLyricsChoruses(lines);
+        CHECK(choruses.count == expected[name].count);
+        // lrc.red's copies, which are what BiniLyrics sends, name the parts under their own prefix.
+        NSString *xml = [NSString stringWithContentsOfFile:[@FIXTURES stringByAppendingString:name] encoding:NSUTF8StringEncoding error:nil];
+        xml = [[xml stringByReplacingOccurrencesOfString:@"itunes:songPart" withString:@"lrc:songPart"]
+            stringByReplacingOccurrencesOfString:@"<tt " withString:@"<tt xmlns:lrc=\"http://lrc.red/lyric-ttml-internal\" "];
+        CHECK([SGLyricsChoruses(SGTTMLLines(xml)) isEqualToArray:choruses]);
+        for (NSUInteger i = 0; i < choruses.count; i++) {
+            NSRange range = choruses[i].rangeValue;
+            CHECK(labs((long)range.location - expected[name][i][0].longValue) <= 1);
+            CHECK(labs((long)NSMaxRange(range) - expected[name][i][1].longValue) <= 1);
+        }
+        // Kept with the lyrics and read back; a line's copy keeps it too.
+        NSArray<NSDictionary *> *plist = SGKaraokeLinesPlist(lines);
+        CHECK([SGLyricsChoruses(SGKaraokeLinesFromPlist(plist)) isEqualToArray:choruses]);
+        CHECK([SGLyricsChoruses([[NSArray alloc] initWithArray:lines copyItems:YES]) isEqualToArray:choruses]);
+        // Lyrics kept before the parts were read: no parts, and nothing else lost.
+        NSMutableArray<NSDictionary *> *before = [NSMutableArray array];
+        for (NSDictionary *line in plist) {
+            NSMutableDictionary *old = [line mutableCopy];
+            [old removeObjectForKey:@"c"];
+            [before addObject:old];
+        }
+        NSArray<SGKaraokeLine *> *old = SGKaraokeLinesFromPlist(before);
+        CHECK(old.count == lines.count && !SGLyricsChoruses(old));
+        // The next one; none once the last is a second away.
+        NSInteger first = (NSInteger)choruses[0].rangeValue.location, last = (NSInteger)choruses.lastObject.rangeValue.location;
+        CHECK(SGLyricsNextChorus(choruses, 0) == first && SGLyricsNextChorus(choruses, first - 1001) == first);
+        CHECK(SGLyricsNextChorus(choruses, first - 1000) == (NSInteger)choruses[1].rangeValue.location);
+        CHECK(SGLyricsNextChorus(choruses, last) == NSNotFound);
+    }
+    CHECK(!SGLyricsChoruses(sheet(@"linetimed.ttml")));
+    CHECK(!SGLyricsChoruses(nil) && !SGLyricsChoruses(SGKaraokeStaticLines(@[@"a"])) && SGLyricsNextChorus(nil, 0) == NSNotFound);
+}
+
+// One <p> from 1 to 5 s, its words made up.
+static SGKaraokeLine *lineOf(NSString *inside) {
+    return SGTTMLLines([NSString stringWithFormat:@"<tt><body><div><p begin=\"1.0\" end=\"5.0\">%@</p></div></body></tt>", inside]).firstObject;
+}
+#define SPAN(from, to, text) "<span begin=\"" from "\" end=\"" to "\">" text "</span>"
+
+static void checkUntimed(void) {
+    // Text beside the spans stays in the line, with its spaces as they are written.
+    CHECK([SGKaraokeLineText(lineOf(@SPAN("1.0", "2.0", "Red") ", big " SPAN("2.0", "3.0", "boat") "!")) isEqualToString:@"Red, big boat!"]);
+    // Words of their own, over the time the spans leave: one word would be cut anywhere to fit a row.
+    SGKaraokeLine *spread = lineOf(@SPAN("1.0", "2.0", "red") " one two " SPAN("4.0", "4.5", "boat") " three");
+    CHECK(spread.words.count == 5 && spread.words[1].start == 2000 && spread.words[1].end == 3000 && spread.words[2].end == 4000);
+    CHECK(spread.words[4].start == 4500 && spread.words[4].end == 5000);
+    // A space written inside a span parts it from what is beside it.
+    CHECK([SGKaraokeLineText(lineOf(@SPAN("1.0", "2.0", "red ") "big" SPAN("2.0", "3.0", " boat"))) isEqualToString:@"red big boat"]);
+    SGKaraokeLine *line = lineOf(@"(" SPAN("1.0", "2.0", "red") " &amp; " SPAN("2.0", "3.0", "blue") ")");
+    CHECK([SGKaraokeLineText(line) isEqualToString:@"(red & blue)"] && line.words.count == 3);
+    CHECK([SGKaraokeLineText(lineOf(@"the " SPAN("1.0", "2.0", "bo") SPAN("2.0", "3.0", "at"))) isEqualToString:@"the boat"]);
+    // Laid out over lines, nothing is added.
+    line = lineOf(@"\n  " SPAN("1.0", "2.0", "red") "\n  " SPAN("2.0", "3.0", "boat") "\n");
+    CHECK(line.words.count == 2 && [SGKaraokeLineText(line) isEqualToString:@"red boat"]);
+    // A span with neither time nor a known role is still left out, as ruby is.
+    CHECK([SGKaraokeLineText(lineOf(@SPAN("1.0", "2.0", "red") "<span>x</span>")) isEqualToString:@"red"]);
+    // The backing's, beside its spans and with none.
+    line = lineOf(@SPAN("1.0", "2.0", "red") "<span ttm:role=\"x-bg\">(" SPAN("2.0", "3.0", "ooh") ")</span>");
+    CHECK([SGKaraokeLineText(line) isEqualToString:@"red"] && [SGKaraokeLineText(line.backing) isEqualToString:@"(ooh)"]);
+    line = lineOf(@SPAN("1.0", "2.0", "red") "<span ttm:role=\"x-bg\">(ooh)</span>");
+    CHECK([SGKaraokeLineText(line) isEqualToString:@"red"] && [SGKaraokeLineText(line.backing) isEqualToString:@"(ooh)"]);
+    line = lineOf(@SPAN("1.0", "2.0", "red") "<span ttm:role=\"x-bg\" begin=\"3.0\" end=\"4.0\">(ooh)</span>");
+    CHECK(line.backing.start == 3000);
+}
+
+static void checkBackingOnly(void) {
+    // Backing vocals alone are the line, once, with what is said of them.
+    SGKaraokeLine *line = lineOf(@"<span ttm:role=\"x-bg\">" SPAN("2.0", "3.0", "(ooh)") "<span ttm:role=\"x-translation\" xml:lang=\"de\">uh</span></span>");
+    CHECK([SGKaraokeLineText(line) isEqualToString:@"(ooh)"] && !line.backing && line.words[0].start == 2000 && [line.translation isEqualToString:@"uh"]);
+    // Brackets around the backing are no line.
+    line = lineOf(@"(<span ttm:role=\"x-bg\">" SPAN("2.0", "3.0", "ooh") "</span>)");
+    CHECK([SGKaraokeLineText(line) isEqualToString:@"ooh"] && !line.backing);
+    // A pronunciation of the backing alone stays under the backing, and is the line's where the line is its backing.
+    NSString *(^said)(NSString *) = ^(NSString *before) {
+        return [NSString stringWithFormat:@"<tt><head><transliterations><transliteration xml:lang=\"ja-Latn\"><text for=\"L1\"><span ttm:role=\"x-bg\">" SPAN("2.0", "3.0", "zenbu")
+            "</span></text></transliteration></transliterations></head><body><p begin=\"1.0\" end=\"5.0\" itunes:key=\"L1\">%@<span ttm:role=\"x-bg\">" SPAN("2.0", "3.0", "全部") "</span></p></body></tt>", before];
+    };
+    line = SGTTMLLines(said(@SPAN("1.0", "2.0", "red"))).firstObject;
+    CHECK(!line.pronunciation && [SGKaraokeLineText(line.backing.pronunciation) isEqualToString:@"zenbu"]);
+    line = SGTTMLLines(said(@"")).firstObject;
+    CHECK(!line.backing && [SGKaraokeLineText(line.pronunciation) isEqualToString:@"zenbu"]);
+    // Under words without times, each is there once.
+    line = lineOf(@"red boat <span ttm:role=\"x-bg\">" SPAN("2.0", "3.0", "(ooh)") "</span>");
+    CHECK([SGKaraokeLineText(line) isEqualToString:@"red boat"] && [SGKaraokeLineText(line.backing) isEqualToString:@"(ooh)"]);
+}
+
+static NSString *translationIn(NSString *wanted, NSArray<NSString *> *languages) {
+    NSMutableString *head = [NSMutableString string];
+    for (NSString *language in languages) [head appendFormat:@"<translation xml:lang=\"%@\"><text for=\"L1\">%@</text></translation>", language, language];
+    NSString *xml = [NSString stringWithFormat:@"<tt><head><translations>%@</translations></head><body><p begin=\"1.0\" end=\"2.0\" itunes:key=\"L1\">red boat</p></body></tt>", head];
+    sg_language = wanted;
+    NSString *translation = SGTTMLLines(xml).firstObject.translation;
+    sg_language = nil;
+    return translation;
+}
+
+static void checkScripts(void) {
+    CHECK([translationIn(@"zh-Hant", @[@"zh-CN", @"zh-TW"]) isEqualToString:@"zh-TW"]);
+    CHECK([translationIn(@"zh-Hans", @[@"zh-HK", @"zh-SG"]) isEqualToString:@"zh-SG"]);
+    CHECK([translationIn(@"zh-Hant-TW", @[@"zh-Hans", @"zh-Hant"]) isEqualToString:@"zh-Hant"]);
+    CHECK([translationIn(@"zh-Hant", @[@"zh-Hans"]) isEqualToString:@"zh-Hans"] && !translationIn(@"zh-Hant", @[@"en"]));
+    CHECK([translationIn(@"en", @[@"de", @"en-US"]) isEqualToString:@"en-US"]);
+}
+
+// A local file's lyrics are asked for by its names, and the log, which Share diagnostics hands on, has none of them. A
+// song of Spotify's is named there as before.
+static void checkLoggedNames(void) {
+    SGLyricsAsk asks[] = {SGLrcLibAsk, SGKuGouAsk, SGQQMusicAsk, SGNetEaseAsk, SGPetitLyricsAsk};
+    for (int found = 0; found < 2; found++) for (int local = 0; local < 2; local++) {
+        for (size_t i = 0; i < sizeof asks / sizeof *asks; i++) {
+            SGLyricsQuery *query = [SGLyricsQuery new];
+            query.trackID = local ? @"spotify:local:Secretband:Privatealbum:Hiddensong:200" : @"4uLU6hMCjMI75M1A2tKUQC";
+            query.title = @"Hiddensong";
+            query.artist = @"Secretband";
+            query.album = @"Privatealbum";
+            query.seconds = 200;
+            sg_answer = ^id(NSURL *url, id body) {
+                if (!found || ![url.host containsString:@"lrclib"]) return nil;
+                return @{@"id": @1, @"trackName": @"Hiddensong", @"artistName": @"Secretband", @"duration": @200, @"syncedLyrics": @"[00:01.00] one\n[00:02.00] two"};
+            };
+            sg_logged = [NSMutableString string];
+            __block BOOL answered = NO;
+            asks[i](query, ^(SGLyricsResult *result) { answered = YES; });
+            NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+            while (!answered && deadline.timeIntervalSinceNow > 0) [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+            CHECK(answered && sg_logged.length);
+            BOOL named = [sg_logged containsString:@"Hiddensong"] || [sg_logged containsString:@"Secretband"] || [sg_logged containsString:@"Privatealbum"];
+            CHECK(named == !local);
+        }
+    }
+    sg_logged = nil;
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
+        checkUntimed();
+        checkBackingOnly();
+        checkScripts();
+        checkChoruses();
         // Thai, Lao, Khmer and Burmese, long lines with no space, and Thai among Latin and brackets.
         checkSplit(@"ฉันรักเธอมากกว่าสิ่งใดในโลกนี้และจะอยู่เคียงข้างเธอตลอดไป", YES);
         checkSplit(@"วันนี้อากาศดีมากเราไปเดินเล่นที่สวนสาธารณะด้วยกันไหมนะที่รัก", YES);
@@ -601,6 +771,26 @@ int main(int argc, char **argv) {
         got = lrclibAnswer(query, nil);
         CHECK(got.synced && got.karaokeLines.count == 2);
 
+        // Another copy of the song, for the words this one has dashed out: whatever its album, of the song and its length,
+        // and with no word dashed out itself.
+        NSDictionary *(^copy)(NSInteger, NSString *) = ^NSDictionary *(NSInteger length, NSString *plain) {
+            return @{@"trackName": @"a", @"artistName": @"b", @"duration": @(length), @"plainLyrics": plain,
+                     @"syncedLyrics": [@"[00:01.00]" stringByAppendingString:[plain stringByReplacingOccurrencesOfString:@"\n" withString:@"\n[00:02.00]"]]};
+        };
+        query.album = @"c";
+        __block NSUInteger searches = 0;
+        sg_answer = ^id(NSURL *url, id body) {
+            CHECK([url.path hasSuffix:@"/search"] && !param(url, @"album_name") && [param(url, @"track_name") isEqualToString:@"a"]);
+            searches++;
+            return found;
+        };
+        found = @[copy(200, @"we –ed the lamp\nby the – door"), copy(260, @"we lit the lamp\nby the old door"), copy(202, @"we painted the lamp\nby the green door")];
+        got = lrclibAnswerOf(SGLrcLibCopiesAsk, query, nil);
+        CHECK(got.karaokeLines.count == 2 && [SGKaraokeLineText(got.karaokeLines[0]) isEqualToString:@"we painted the lamp"] && searches == 1);
+        found = @[found[0], found[1]];
+        CHECK(!lrclibAnswerOf(SGLrcLibCopiesAsk, query, nil));
+        query.album = nil;
+
         // PetitLyrics' timing sheet. The first three values of a real sheet (id 0xCC80, swapped, so key 0xF200) read as
         // the starts LRCLIB has for the same lines, give or take half a second; an unswapped id is the key itself; a
         // start past 65535 centiseconds wraps; and a sheet of another shape, or cut short, is refused.
@@ -738,6 +928,7 @@ int main(int argc, char **argv) {
         got = petitAnswer(petit);
         CHECK(got && !got.synced);
 
+        checkLoggedNames();
         checkAMLL();
 
         for (int i = 1; i < argc; i++) checkLive(@(argv[i]));

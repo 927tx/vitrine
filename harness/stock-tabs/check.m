@@ -6,6 +6,8 @@
 #import "Shared/Gestures/TapActions.h"
 #import "Shared/Navigation/BarTabs.h"
 #import "Shared/Navigation/StockTabs.h"
+#import "Native/Navbar/Navbar.h"
+#import "Redesigned/Navbar/Navbar.h"
 
 void SGLog(NSString *format, ...) {
     va_list list;
@@ -16,6 +18,9 @@ void SGLog(NSString *format, ...) {
 
 static BOOL applies = YES;
 BOOL SGRedesignedUI(void) { return applies; }
+BOOL SGRLegacyTabBarOn(void) { return NO; }
+BOOL SGRSystemTabBarOn(void) { return NO; }   // only an iPhone Duo has that bar
+NSURL *SGSpotifyURIFromText(NSString *text) { return [NSURL URLWithString:text]; }
 BOOL SGVitrineDJOn(void) { return applies; }
 
 static int performed;
@@ -48,6 +53,11 @@ int main(void) {
         expect([SGStockTabOnBar(@"Start") isEqual:@"tab:home"] && [SGStockTabOnBar(@"Suche") isEqual:@"tab:search"], @"the bar in another language has the same tabs");
         expect([SGStockTabTitle(@"tab:home") isEqual:@"Start"], @"and the settings show its names");
         expect([SGStockTabID(@"Premium") isEqual:@"tab:upsell"] && [SGStockTabID(@"Your Library") isEqual:@"tab:collection"] && [SGStockTabID(@"Create") isEqual:@"tab:create"], @"the other tabs are known too");
+        // A control known by its words alone, in German too, where one English word has more than one.
+        expect([NSBundle.mainBundle.preferredLocalizations.firstObject isEqual:@"de"], @"the check runs in German");
+        expect(SGSpotifySays(@"Edit", @"Edit") && SGSpotifySays(@"Bearbeiten", @"Edit"), @"a word of Spotify's is known in its language");
+        expect(!SGSpotifySays(@"Suche", @"Edit") && !SGSpotifySays(nil, @"Edit") && !SGSpotifySays(@"", @"Edit"), @"and another word, or none, is not it");
+        expect(SGSpotifySays(@"Not in the tables", @"Not in the tables") && SGSpotifyWords(@"Not in the tables").count == 1, @"a text the tables do not have stays English");
         // The bar's items by identity: known while they are on it, under the name they last had, and gone with it.
         NSView *row = [NSView new], *item = [NSView new];
         [row addSubview:item];
@@ -59,6 +69,18 @@ int main(void) {
         NSArray *pages = SGBarTabsWithPage(@[@{@"id": @"tab:home"}, @{@"id": @"tab:create"}, @{@"id": own, @"uri": @"spotify:collection:tracks"},
                                              @{@"id": @"q", @"uri": @"spotify:now-playing:queue"}]);
         expect([[pages valueForKey:@"id"] isEqual:@[@"tab:home", own]], @"Spotify can start on tabs with a page, not on Create or the queue");
+        // Layouts from a settings file that was edited by hand.
+        NSArray *good = @[@{@"id": @"tab:home", @"title": @"Home", @"hidden": @NO}, @{@"id": own, @"uri": @"spotify:x", @"title": @"x", @"icon": @"heart"}];
+        NSArray *bad = @[@{@"id": @"x", @"uri": @"spotify:collection", @"title": @"x", @"icon": @5}, @{@"id": @"x", @"hidden": @[@1]}, @{@"id": @7},
+                         @{@"title": @"x"}, @{@"id": @"x", @"uri": @{}}, @{@"id": @"x", @"title": @1}, @{@"id": @"x", @"icon": @"star", @"iconSet": @2}];
+        for (NSString *key in @[@"spotifyglass.navbar.layout", @"spotifyglass.redesign.navbar.layout", @"spotifyglass.redesign.navbar.apart"])
+            [NSUserDefaults.standardUserDefaults setObject:[good arrayByAddingObjectsFromArray:bad] forKey:key];
+        SGPrefsChanged();
+        expect([SGNavbarLayout() isEqual:good], @"the native bar's layout loses its broken entries and keeps the rest");
+        expect([SGRNavbarLayout() isEqual:good] && [SGRNavbarSplit() isEqual:good], @"so do the redesign's layout and split tabs");
+        for (NSString *key in @[@"spotifyglass.navbar.layout", @"spotifyglass.redesign.navbar.layout", @"spotifyglass.redesign.navbar.apart"])
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
+        SGPrefsChanged();
         // The double taps and holds: none until set, one place at a time, and how one tap is told from two.
         __block int singles = 0;
         void (^single)(void) = ^{ singles++; };
@@ -81,6 +103,15 @@ int main(void) {
         SGTapWaits(own, single, nil);
         settle(0.4);
         expect(singles == 1 && performed == 1, @"a tap on another tab drops the waiting one");
+        SGTapWaits(@"tab:search", single, nil);
+        SGTapForget(own);
+        settle(0.4);
+        expect(singles == 2, @"forgetting another place leaves it");
+        singles = 1;
+        SGTapWaits(@"tab:search", single, nil);
+        SGTapForget(@"tab:search");
+        settle(0.4);
+        expect(singles == 1 && performed == 1, @"forgetting its own drops it");
         SGTapWaits(@"tab:search", single, nil);
         SGTapWaits(SGTapNowPlayingBar, single, nil);
         expect(singles == 2, @"one on the now playing bar runs it at once");

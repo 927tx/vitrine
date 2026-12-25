@@ -54,7 +54,8 @@ static UIColor *itemColor(void) { return [UIColor colorWithWhite:0xB3 / 255.0 al
 
 // A page pushed this soon after a tap on a tab of the mod's own is the page the tab opened.
 static const CFTimeInterval kTabPush = 1;
-static __weak UIView *sg_tappedTab, *sg_pageTab;
+static __weak UIView *sg_tappedTab;
+static __weak UIView *sg_pageTab;
 static CFTimeInterval sg_tappedAt;
 static __weak UIViewController *sg_tabPage;
 
@@ -74,6 +75,7 @@ static UIView *iconView(NSDictionary *entry) {
 @property (nonatomic, copy) NSString *uri;
 - (instancetype)initWithEntry:(NSDictionary *)entry;
 - (void)applyEntry:(NSDictionary *)entry;
+- (void)open;
 @end
 
 @implementation SGRTabItemView {
@@ -156,6 +158,15 @@ static UIView *iconView(NSDictionary *entry) {
 }
 
 @end
+
+void SGRNavbarOpenEntry(NSDictionary *entry) {
+    static NSMutableDictionary<NSString *, SGRTabItemView *> *items;
+    if (!items) items = [NSMutableDictionary dictionary];
+    NSString *ident = entry[SGRNavbarID];
+    if (items[ident]) [items[ident] applyEntry:entry];
+    else items[ident] = [[SGRTabItemView alloc] initWithEntry:entry];
+    [items[ident] open];
+}
 
 #pragma mark - composition
 
@@ -425,6 +436,10 @@ UIView *SGRNavbarLitTab(void) {
     return CACurrentMediaTime() - sg_tappedAt < kTabPush ? sg_tappedTab : nil;
 }
 
+void SGRNavbarForgetTap(void) {
+    sg_tappedTab = nil;
+}
+
 void SGRNavbarForgetTab(void) {
     sg_tappedTab = sg_pageTab = nil;
     sg_tabPage = nil;
@@ -455,6 +470,7 @@ BOOL SGRTabIsApart(UIView *item) {
 
 void SGRRefreshTabBar(void) {
     [sg_navbarRoot setNeedsLayout];
+    SGRRefreshSystemTabBar();
 }
 
 // What the row settled on, logged whenever it changes: `make log` then says whether the items fit,

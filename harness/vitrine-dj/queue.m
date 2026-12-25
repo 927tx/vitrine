@@ -2,6 +2,7 @@
 // still gives an old queue after a write, and is closed between any two steps. The time is made up, so it takes no waiting.
 // What the stand-in does was measured in Spotify 9.1.90 (2026-12-22): docs/tweaks.md, "Playing, and the listener's queue".
 #import "Shared/VitrineDJ/SGDJKeeper.h"
+#import "Shared/VitrineDJ/SGDJRefusal.h"
 #import "queue.h"
 
 static NSString *const kMark = @"dj:";
@@ -50,6 +51,8 @@ typedef NS_ENUM(NSInteger, Fault) { Works, Refuses, Slow, Silent, Lost };   // S
 - (void)queueChanged;
 - (void)edited:(NSArray<NSArray<NSString *> *> *)songs revision:(NSString *)revision;
 - (void)woke;
+- (void)refuse;   // the X, and then the tap on its notice
+- (void)undo;
 - (void)left:(void (^)(NSUInteger left))done;
 - (void)ask:(NSUInteger)count then:(dispatch_block_t)then;   // a start that is asked for and never plays
 @end
@@ -279,6 +282,9 @@ static Fault pop(NSMutableArray<NSNumber *> *faults) {
 @property (nonatomic, strong) Core *core;
 @property (nonatomic, strong) SGDJKeeper *keeper;
 @property (nonatomic, copy) NSString *account;
+@property (nonatomic, strong) SGDJRefusal *refusal;
+@property (nonatomic, strong) Song *playing;
+@property (nonatomic) BOOL back;   // the refused song plays again
 @end
 @implementation Device
 static SGDJQueueNow *nowOf(Read *read) {
@@ -286,7 +292,8 @@ static SGDJQueueNow *nowOf(Read *read) {
     now.revision = read.revision;
     now.context = read.context;
     now.next = read.next;
-    now.before = read.before;
+    now.current = read.before.lastObject;
+    now.before = read.before.reverseObjectEnumerator.allObjects;   // Spotify gives them in no order
     return now;
 }
 - (void)readQueue:(void (^)(SGDJQueueNow *))done { [self.core read:^(Read *read) { done(nowOf(read)); } for:self]; }
@@ -304,10 +311,25 @@ static SGDJQueueNow *nowOf(Read *read) {
 }
 - (void)set:(NSArray<NSString *> *)uris {
     [self.keeper left:^(NSUInteger left) {
-        if (left < SGDJSetMinimum) [self.keeper add:[self songs:uris of:self.core.context] to:self.core.context done:^(BOOL added) {}];
+        if (left < SGDJSetMinimum) [self.keeper add:[self songs:uris of:self.core.context] to:self.core.context replacing:NO done:^(BOOL added) {}];
     }];
 }
-- (void)stateChanged { [self.keeper plays:self.core.context]; }
+- (void)replace:(NSArray<NSString *> *)uris done:(void (^)(BOOL))done { [self.keeper add:[self songs:uris of:self.core.context] to:self.core.context replacing:YES done:done]; }
+- (void)leave:(NSArray<NSString *> *)uris done:(void (^)(BOOL))done { [self.keeper leave:[NSSet setWithArray:uris] in:self.core.context done:done]; }
+- (void)stateChanged {
+    [self.keeper plays:self.core.context];
+    Song *left = self.playing, *now = self.playing = self.core.current;
+    if (left == now) return;
+    self.back = [self.refusal isBack:now.UID];
+    if (left) [self.refusal left:left.URI for:now.UID in:self.core.context];
+}
+- (void)refuse {
+    self.refusal = [[SGDJRefusal alloc] initWithSong:self.core.current.URI position:42];
+    [self.core skip];
+}
+- (void)undo {
+    [self.refusal undo:self.keeper skip:^(NSString *uid) { if ([self.core.current.UID isEqualToString:uid]) [self.core skip]; }];
+}
 - (void)queueChanged { [self.keeper queueIs:nowOf([self.core reading])]; }
 - (void)edited:(NSArray<NSArray<NSString *> *> *)songs revision:(NSString *)revision { [self.keeper listenerSet:songs revision:revision]; }
 - (void)woke { [self.keeper woke]; }
@@ -371,6 +393,78 @@ static NSString *saved(NSDictionary *store) {
 }
 
 static NSArray<Song *> *without(Core *core, NSString *song) { return [core.next filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"URI != %@", song]]; }
+
+// Another set in the place of the session's songs to come.
+static void putsInPlace(void) {
+    NSMutableDictionary *store = [NSMutableDictionary dictionary];
+    id<DJ> dj = nil;
+    Core *core = withDJ(store, &dj);
+    [core queue:@"n"];
+    [core run:3];
+    __block int answers = 0;
+    __block BOOL added = NO;
+    [(Device *)dj replace:@[@"r1", @"r2", @"r3"] done:^(BOOL there) { answers++; added = there; }];
+    [core run:20];
+    NSMutableArray *ours = [NSMutableArray array];
+    for (Song *song in core.next) if ([song.UID hasPrefix:kMark]) [ours addObject:song.URI];
+    is([ours componentsJoinedByString:@" "], @"r1 r2 r3", @"a set takes the place of the session's songs to come");
+    is(shown(core), @"n - - - w x y z", @"and the listener's own songs stay");
+    is([NSString stringWithFormat:@"%d %d", answers, added], @"1 1", @"it is said once that it is there");
+    [core album];
+    [core run:20];
+    is(shown(core), @"n w x y z", @"and they are back when the session is over");
+}
+
+// The set that was put in the queue is taken out again, since the one that plays is to be the last.
+static void takesOut(void) {
+    id<DJ> dj = nil;
+    Core *core = withDJ([NSMutableDictionary dictionary], &dj);
+    [core skip];
+    [core skip];
+    [core run:5];
+    [core queue:@"r2"];   // the listener's own copy of one of its songs
+    [core run:3];
+    [dj set:@[@"r1", @"r2", @"r3"]];
+    [core run:12];
+    is(shown(core), @"r2 - - - - - w x y z", @"a set is in the queue");
+    __block int answers = 0;
+    __block BOOL out = NO;
+    void (^answer)(BOOL) = ^(BOOL gone) { answers++; out = gone; };
+    [(Device *)dj leave:set() done:answer];
+    [core run:20];
+    is(shown(core), @"r2 - - w x y z", @"and is taken out, but none of the set before and none of the listener's");
+    is([NSString stringWithFormat:@"%d %d", answers, out], @"1 1", @"it is said once that it is out");
+    for (int i = 0; i < 5; i++) [core skip];
+    [core run:20];
+    is(shown(core), @"y z", @"after the last set the listener's queue plays");
+
+    // Spotify refuses at first, and never lets it happen.
+    for (int always = 0; always < 2; always++) {
+        core = withDJ([NSMutableDictionary dictionary], &dj);
+        [core skip];
+        [core skip];
+        [core run:5];
+        [dj set:@[@"r1", @"r2", @"r3"]];
+        [core run:12];
+        for (int i = 0; i < (always ? 6 : 2); i++) [core.writes addObject:@(Refuses)];
+        answers = 0;
+        [(Device *)dj leave:set() done:answer];
+        [core run:30];
+        is([NSString stringWithFormat:@"%@ %d %d", shown(core), answers, out], always ? @"- - - - - w x y z 1 0" : @"- - w x y z 1 1", always ? @"it is said when Spotify never takes it out" : @"it is out after two refusals");
+    }
+    // The next set begins before it is out.
+    core = withDJ([NSMutableDictionary dictionary], &dj);
+    for (int i = 0; i < 3; i++) [core skip];
+    [core run:5];
+    [dj set:@[@"r1", @"r2", @"r3"]];
+    [core run:12];
+    [core skip];
+    answers = 0;
+    [(Device *)dj leave:set() done:answer];
+    [core skip];
+    [core run:20];
+    is([NSString stringWithFormat:@"%@ %d %d", shown(core), answers, out], @"- - w x y z 1 0", @"a set that begins just then stays whole");
+}
 
 // Spotify is closed with one song queued by hand after the start, the only one that it keeps.
 static void restarts(void) {
@@ -684,6 +778,89 @@ static void replaces(void) {
     [dj left:^(NSUInteger left) { after = left; }];
     [core run:1];
     is([NSString stringWithFormat:@"%lu", (unsigned long)after], @"2", @"but does again when the other one never plays");
+}
+
+// What plays and what comes, the DJ's songs by their address too.
+static NSString *all(Core *core) { return [NSString stringWithFormat:@"%@ | %@", core.current.URI, [[core.next valueForKey:@"URI"] componentsJoinedByString:@" "]]; }
+static void refuses(void) {
+    NSMutableDictionary *store = [NSMutableDictionary dictionary];
+    id<DJ> dj = nil;
+    Core *core = withDJ(store, &dj);
+    [core skip]; [core run:3];
+    [dj refuse]; [core run:3];
+    is(all(core), @"c | d e w x y z", @"a refused song is skipped");
+    [dj undo]; [core run:3];
+    is(all(core), @"b | c d e w x y z", @"undo plays it again, and the song that had begun comes next");
+    is([(Device *)dj back] && [core.current.UID hasPrefix:core.context] ? @"yes" : @"no", @"yes", @"it is known to be back, and is a song of the DJ's");
+    [dj refuse]; [core run:3];
+    is(all(core), @"c | d e w x y z", @"the X works on it again");
+    [dj undo]; [core run:3];
+    is(all(core), @"b | c d e w x y z", @"and so does undo");
+    [core skip]; [core run:3]; [core skip]; [core run:3];
+    is(all(core), @"d | e w x y z", @"then the set goes on, no song missing and none twice");
+    is([(Device *)dj back] ? @"yes" : @"no", @"no", @"and nothing else counts as back");
+    [dj set:@[@"f", @"g"]]; [core run:12];
+    is(all(core), @"d | e f g w x y z", @"the next set goes behind it");
+    [core skip]; [core run:3]; [core skip]; [core run:3]; [dj refuse]; [core run:3];
+    is(all(core), @"g | w x y z", @"with a song refused that was written into the queue");
+    [dj undo]; [core run:3];
+    is(all(core), @"f | g w x y z", @"undo brings that back too");
+    [core album]; [core run:20];
+    is(shown(core), @"w x y z", @"and the listener's queue is whole after the session");
+
+    // The next set was on its way.
+    core = withDJ([NSMutableDictionary dictionary], &dj);
+    [core skip]; [core skip]; [core run:3];
+    [dj refuse]; [core run:2];
+    [dj set:@[@"f", @"g"]]; [dj undo]; [core run:12];
+    is(all(core), @"c | d e f g w x y z", @"a set that is put in the queue at the same time is in it once");
+
+    core = withDJ([NSMutableDictionary dictionary], &dj);
+    [core skip]; [core run:3];
+    [dj refuse]; [dj undo]; [core run:3];
+    is(all(core), @"b | c d e w x y z", @"a tap before the next song has begun brings it back as well");
+
+    // What the listener queued.
+    core = withDJ(store = [NSMutableDictionary dictionary], &dj);
+    [core queue:@"n"]; [core queue:@"o"]; [core run:3];
+    [dj refuse]; [core run:3];
+    is(all(core), @"n | o b c d e w x y z", @"a song that the listener queued follows");
+    [dj undo]; [core run:3];
+    is(all(core), @"a | n o b c d e w x y z", @"and is not lost by undo");
+    is(saved(store), @"n o w x y z", @"nor when Spotify is closed then");
+    [core album]; [core run:20];
+    is(shown(core), @"n o w x y z", @"nor after the session");
+
+    // The listener went on to something else.
+    core = withDJ([NSMutableDictionary dictionary], &dj);
+    [dj refuse]; [core run:3]; [core tap:core.next[1]]; [core run:3];
+    [dj undo]; [core run:8];
+    is(all(core), @"d | e w x y z", @"with another song chosen since, undo leaves it playing");
+    core = withDJ([NSMutableDictionary dictionary], &dj);
+    [dj refuse]; [core run:3]; [core album]; [core run:12];
+    [dj undo]; [core run:8];
+    is([NSString stringWithFormat:@"%@ | %@", core.current.URI, shown(core)], @"album | w x y z", @"and so it does with an album");
+    core = withDJ([NSMutableDictionary dictionary], &dj);
+    [dj refuse]; [core run:3];
+    [(Device *)dj setAccount:@"two"];
+    [dj undo]; [core run:8];
+    is(all(core), @"b | c d e w x y z", @"and with another account");
+    core = withDJ([NSMutableDictionary dictionary], &dj);
+    [dj refuse]; [core run:3];
+    [core.writes addObject:@(Refuses)];
+    [dj undo]; [core run:0.3]; [core skip]; [core run:8];
+    is(all(core), @"c | d e w x y z", @"and when they skip while Spotify refuses the first try");
+
+    core = withDJ([NSMutableDictionary dictionary], &dj);
+    [dj refuse]; [core run:3];
+    [core.writes addObject:@(Refuses)];
+    [dj undo]; [core run:8];
+    is(all(core), @"a | b c d e w x y z", @"a refused write is tried again");
+    core = withDJ([NSMutableDictionary dictionary], &dj);
+    [dj refuse]; [core run:3];
+    for (int i = 0; i < 10; i++) [core.writes addObject:@(Refuses)];
+    [dj undo]; [core run:30];
+    is(all(core), @"b | c d e w x y z", @"and when Spotify refuses all of them the music goes on");
 }
 
 static void devices(void) {
@@ -1059,10 +1236,13 @@ static void cases(void) {
     [core album];
     [core run:40];
     is([[[shown(core) componentsSeparatedByString:@" "] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@" "], @"w w x y z", @"also when one was queued during the session and moved behind the other");
+    putsInPlace();
+    takesOut();
     restarts();
     keeps();
     taps();
     replaces();
+    refuses();
     devices();
 }
 

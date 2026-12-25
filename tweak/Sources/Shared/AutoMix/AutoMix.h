@@ -14,7 +14,8 @@
 #define SGKeyAutoMix @"spotifyglass.automix"
 // SGAutoMixStyle, applied as the switch goes on and kept while it is off.
 #define SGKeyAutoMixStyle @"spotifyglass.automix.style"
-// Spotify's [automix, crossfade, crossfade time] from before the switch went on; set only while it is on.
+// Followed by a dot and the account (SGAccount): Spotify's [automix, crossfade, crossfade time] from before the switch
+// went on there; set only while it is on.
 #define SGKeyAutoMixSaved @"spotifyglass.automix.saved"
 
 typedef NS_ENUM(NSInteger, SGAutoMixStyle) { SGAutoMixBeatMatched, SGAutoMixCrossfade };
@@ -28,11 +29,13 @@ typedef struct {
 
 // NO until Spotify has read its user's settings, a few seconds into the launch (SGSpotifyPreferences).
 BOOL SGTransitionSettingsRead(SGTransitionSettings *settings);
+// What was last read of them, for a page that asks every second: nothing waits, and they are read again.
+BOOL SGTransitionSettingsKept(SGTransitionSettings *settings);
 BOOL SGTransitionSettingsWrite(SGTransitionSettings settings);
 
 // The switch's work: saves Spotify's settings and applies the style, or puts them back.
 void SGAutoMixApply(BOOL on);
-// Main thread, once Spotify's settings are read: SGAutoMixApply for a switch flipped before they were.
+// On SGSpotifyPreferencesQueue, once Spotify's settings are read: SGAutoMixApply for a switch flipped before they were.
 void SGAutoMixReconcile(void);
 // The style in effect: Spotify's Automix while the switch is on, the stored one while it is off.
 SGAutoMixStyle SGAutoMixCurrentStyle(void);

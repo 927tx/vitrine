@@ -124,8 +124,15 @@ static SGRArtworkField *putFieldUnder(UIView *page) {
     UIScrollView *list = (UIScrollView *)self;
     if (list.backgroundColor && SGIsBaseSurface(list.backgroundColor.CGColor)) list.backgroundColor = UIColor.clearColor;
     SGRPlaylistLikedScrolled(list);
+    SGRPlaylistSquareScrolled(list);
     for (UIView *sub in list.subviews) {
-        if ([sub isMemberOfClass:UICollectionViewCell.class]) SGRClearCellPaint(sub);
+        if (![sub isMemberOfClass:UICollectionViewCell.class]) continue;
+        SGRClearCellPaint(sub);
+        // A new one gets its label after this pass, and a playlist too short to need a scroll has no next one.
+        static char kSeenKey;
+        if (objc_getAssociatedObject(sub, &kSeenKey)) continue;
+        objc_setAssociatedObject(sub, &kSeenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        dispatch_async(dispatch_get_main_queue(), ^{ SGRClearCellPaint(sub); });
     }
 }
 %end

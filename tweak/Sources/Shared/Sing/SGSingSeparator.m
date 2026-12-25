@@ -301,9 +301,11 @@ static BOOL predict(MLModel *model, const Format *format, MLDictionaryFeaturePro
     MLDictionaryFeatureProvider *features = input ? [[MLDictionaryFeatureProvider alloc] initWithDictionary:@{kInput: input} error:error] : nil;
     if (features) {
         CFAbsoluteTime began = CFAbsoluteTimeGetCurrent();
+        NSError *failed = nil;   // held past the pool, which frees what `error` alone points to
         @autoreleasepool {
-            if (predict(model, format, features, out, error)) took = CFAbsoluteTimeGetCurrent() - began;
+            if (predict(model, format, features, out, &failed)) took = CFAbsoluteTimeGetCurrent() - began;
         }
+        if (failed && error) *error = failed;
         // Silence must come back as silence, not as the non-finite numbers a half-precision floor makes of it.
         for (size_t i = 0; took >= 0 && i < answered; i++) {
             if (!isfinite(out[i])) {
@@ -393,7 +395,7 @@ static NSString *timesText(double *times, int count) {
         _stats.fallbacks++;
         os_unfair_lock_unlock(&_lock);
         SGLog(@"sing: the %@ copy failed a window (%@), so it is done on the CPU's, and the %@ copy is not used again",
-              fastName, fastError.localizedDescription, fastName);
+              fastName, SGErrorCode(fastError), fastName);
     }
     CFAbsoluteTime began = CFAbsoluteTimeGetCurrent();
     if (!predict(_model, _format, features, _answer, error)) return NO;

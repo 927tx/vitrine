@@ -1,12 +1,15 @@
 // The landscape player's progress bar (PlayerLandscape.h). Spotify's own slider stays with the portrait player, and
 // this one looks and feels as that does: the bar grows under the finger, and the taps are the ones ControlHaptics.x
 // plays for it.
+#import "PlayerChip.h"
+#import "Core/SGLanguage.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Shared/Haptics/Haptics.h"
+#import "PlayerChorus.h"
 #import "PlayerLandscape.h"
 
 static const CGFloat kTrackRest = 7, kTrackHeld = 12, kStretch = 5;
-static const CGFloat kTrackMiddle = 14, kTimesTop = 25;   // from the control's top
+static const CGFloat kTrackMiddle = 14, kTimesTop = 25 + SGRChipRowDrop;   // from the control's top
 // Where the player says it is this far from where the finger let go, it has not caught up yet, for so long at most.
 static const double kCaughtUp = 1.5;
 static const CFTimeInterval kCatchUp = 1.5;
@@ -21,6 +24,7 @@ NSString *SGRPlayerTimeText(double seconds) {
 
 @implementation SGRPlayerScrubber {
     UIView *_track, *_fill;
+    SGRChorusMarks *_marks;
     UILabel *_played, *_left;
     double _seconds, _duration;
     double _grabbedAt;        // the position as the finger landed
@@ -40,13 +44,17 @@ NSString *SGRPlayerTimeText(double seconds) {
     _fill.backgroundColor = UIColor.whiteColor;
     [_track addSubview:_fill];
     [self addSubview:_track];
+    _marks = [SGRChorusMarks new];
+    [_track insertSubview:_marks belowSubview:_fill];
     _played = [UILabel new];
     _left = [UILabel new];
+    // The bar runs from left to right in every language.
+    _played.textAlignment = NSTextAlignmentLeft;
     _left.textAlignment = NSTextAlignmentRight;
     [self addSubview:_played];
     [self addSubview:_left];
     self.isAccessibilityElement = YES;
-    self.accessibilityLabel = @"Track position";
+    self.accessibilityLabel = SGL(@"Track position");
     self.accessibilityTraits = UIAccessibilityTraitAdjustable;
     [self applyStyle];
     return self;
@@ -70,6 +78,7 @@ NSString *SGRPlayerTimeText(double seconds) {
     CGFloat width = self.bounds.size.width, height = _held ? kTrackHeld : kTrackRest, out = _held ? kStretch : 0;
     _track.frame = CGRectMake(-out, kTrackMiddle - height / 2, width + 2 * out, height);
     _track.layer.cornerRadius = height / 2;
+    [_marks placeOn:_track.bounds];
     CGFloat line = ceil(_played.font.lineHeight);
     _played.frame = CGRectMake(0, kTimesTop, width / 2, line);
     _left.frame = CGRectMake(width / 2, kTimesTop, width / 2, line);
@@ -144,11 +153,14 @@ NSString *SGRPlayerTimeText(double seconds) {
 }
 
 - (void)seekTo:(double)seconds {
+    if (_duration <= 0) return;
     _seconds = _seekedTo = MIN(MAX(0, seconds), _duration);
     _seekedAt = CACurrentMediaTime();
     [self showSeconds];
     if (self.seeked) self.seeked(_seconds);
 }
+
+- (void)forgetSeek { _seekedAt = 0; }
 
 #pragma mark - VoiceOver
 

@@ -15,6 +15,7 @@
 // Threading: main thread only.
 #import "Core/SGCore.h"
 #import "Core/SGLanguage.h"
+#import "Shared/Lyrics/KaraokeLines.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Settings/SGModPage.h"
 #import "Search.h"
@@ -82,11 +83,12 @@ static SGRSearchGhost *ghostOf(UITextView *field) {
 static NSString *placeGhost(UITextView *field) {
     if (!field) return nil;
     NSString *typed = field.text ?: @"";
-    // shortcut: left to right only, upgrade when a right-to-left user asks for it.
+    // shortcut: left to right only, the app and the text both; upgrade when a right-to-left user asks for it.
     // The suggestions are the page's: with its list gone they are an old search's.
     BOOL shown = field.isFirstResponder && !field.markedTextRange && sg_list.window &&
         field.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionLeftToRight;
     NSString *whole = shown ? completionOf(typed) : nil;
+    if (whole && SGKaraokeReadsRightToLeft(whole)) whole = nil;
     SGRSearchGhost *ghost = objc_getAssociatedObject(field, &kGhostKey);
     if (!whole) {
         if (!ghost.rest) return nil;
@@ -213,18 +215,27 @@ static void glassPill(UIButton *pill) {
     [super layoutSubviews];
     // A scroll view lays out on every step of its scroll.
     if (CGSizeEqualToSize(_placedIn, self.bounds.size)) return;
+    BOOL newTitles = CGSizeEqualToSize(_placedIn, CGSizeZero);
     _placedIn = self.bounds.size;
     CGFloat x = 0, y = round((self.bounds.size.height - kPillHeight) / 2);
     BOOL rightToLeft = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    CGFloat room = self.bounds.size.width - 2 * SGRSideMargin;
     for (UIButton *pill in rightToLeft ? _pills.reverseObjectEnumerator.allObjects : _pills) {
-        CGFloat wide = MIN(ceil([pill sizeThatFits:CGSizeMake(CGFLOAT_MAX, kPillHeight)].width), self.bounds.size.width - 2 * SGRSideMargin);
+        CGFloat wide = MIN(ceil([pill sizeThatFits:CGSizeMake(CGFLOAT_MAX, kPillHeight)].width), room);
         CGRect frame = CGRectMake(x, y, wide, kPillHeight);
         if (!CGRectEqualToRect(pill.frame, frame)) pill.frame = frame;
         glassPill(pill);
         x += wide + SGRGrid;
     }
     CGSize size = CGSizeMake(MAX(0, x - SGRGrid), self.bounds.size.height);
+    // The first suggestion is at the right end then, and UIKit does not start a scroll view there.
+    CGFloat spare = rightToLeft ? MAX(0, room - size.width) : 0;
+    if (spare > 0) {
+        for (UIButton *pill in _pills) pill.frame = CGRectOffset(pill.frame, spare, 0);
+        size.width = room;
+    }
     if (!CGSizeEqualToSize(self.contentSize, size)) self.contentSize = size;
+    if (rightToLeft && newTitles) self.contentOffset = CGPointMake(size.width - room - self.contentInset.left, 0);
 }
 
 @end

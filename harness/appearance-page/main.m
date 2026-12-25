@@ -14,7 +14,8 @@
 // Actions: swatch=<n> (the redesign's nth accent circle tapped), open=<section>.<row> (the row's menu opened as a tap does), menu=<section>.<row>:<n> (its nth item
 // picked), select=<section>.<row> (a tap on the row), color=<hex> (the open picker moved there), confirm (its
 // checkmark), card=<section>.<row>:<n> (a picture row's nth card tapped), show=<section>.<row> (scrolled to it), info=<section>.<row> (the row's ⓘ tapped), pick=<0|1> (Off or On in what it opened), close (the sheet dismissed without it), import=<path,path> (those files handed to the font import as
-// Files would), dismiss (whatever is presented goes), dump (the stored keys and every row with what it reads).
+// Files would), dismiss (whatever is presented goes), gone (a font preview that is
+// freed before the listening log answers it), dump (the stored keys and every row with what it reads).
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "Core/SGCore.h"
@@ -26,6 +27,10 @@
 #import "Redesigned/Album/Album.h"
 #import "Redesigned/Kit/SGRAccentSwatches.h"
 #import "Shared/Fonts/Fonts.h"
+#import "App/SGFontPreview.h"
+#import "Shared/ListeningStats/SGPlayLog.h"
+
+extern SGPlayLog *sg_harnessLog;
 
 static void findViews(UIView *root, Class kind, NSMutableArray *found) {
     if ([root isKindOfClass:kind]) [found addObject:root];
@@ -34,11 +39,6 @@ static void findViews(UIView *root, Class kind, NSMutableArray *found) {
 
 static NSInteger hex(NSString *text) {
     return [text isEqualToString:@"-1"] ? -1 : (NSInteger)strtol(text.UTF8String, NULL, 16);
-}
-
-static SGModRow *thumbed(SGModRow *row) {
-    row.thumbnail = ^UIImage *(CGSize size) { return SGRMiniatureImage(SGRMiniatureTrackNumbers, size); };
-    return row;
 }
 
 @interface AppDelegate : UIResponder <UIApplicationDelegate>
@@ -55,7 +55,7 @@ static SGModRow *thumbed(SGModRow *row) {
     return [[SGModPage alloc] initWithTitle:@"Appearance" intro:SGRestartNote sections:@[
         SGSection(nil, @[SGWithSymbol(look, @"sparkles")]),
         SGSection(nil, SGFlag(SGKeyRedesign, NO) ? SGRAppearanceRows() : SGNativeAppearanceRows()),
-        SGSection(nil, SGAppFontRows()),
+        SGAppFontSection([SGFontPreview new]),
     ] footer:nil];
 }
 
@@ -74,9 +74,6 @@ static SGModRow *thumbed(SGModRow *row) {
     many.waitsOn = @"spotifyglass.harness.gate";
     return [[SGModPage alloc] initWithTitle:@"Pictures" intro:SGRestartNote sections:@[
         SGSection(nil, @[row(@"Four looks", @[@"Small", @"Full width", @"Numbers", @"Counts"], &four), gate, many]),
-        // Thumbnails on the other two kinds of row that take one.
-        SGSection(nil, @[thumbed(SGChoiceRow(@"Choice with a drawing", nil, @"spotifyglass.harness.choice", @[@"Small", @"Full width"], 0)),
-                         thumbed(SGMenuRow(@"Menu with a drawing", @[@"Small", @"Full width"], ^NSString *{ return @"Small"; }, ^(NSInteger index) {}))]),
     ] footer:nil];
 }
 
@@ -216,15 +213,44 @@ static SGModRow *thumbed(SGModRow *row) {
         [UIApplication.sharedApplication sendAction:close.action to:close.target from:close forEvent:nil];
     } else if ([verb isEqualToString:@"dismiss"]) {
         [self.nav dismissViewControllerAnimated:YES completion:nil];
+    } else if ([verb isEqualToString:@"gone"]) {
+        sg_harnessLog = [[SGPlayLog alloc] initWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"gone.log"]];
+        SGPlay *play = [SGPlay new];
+        play.end = 1700000000;
+        play.ms = 60000;
+        play.uri = @"spotify:track:gone";
+        play.title = @"A song";
+        play.artist = @"An artist";
+        [sg_harnessLog record:play];
+        __weak SGFontPreview *gone;
+        @autoreleasepool {
+            SGFontPreview *preview = [SGFontPreview new];
+            gone = preview;
+            [self.window addSubview:preview];
+            [preview removeFromSuperview];
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [sg_harnessLog read:^(NSArray<SGPlay *> *plays) { NSLog(@"[harness] the log of %lu answered, the preview is %@", (unsigned long)plays.count, gone ? @"still there" : @"gone"); }];
+        });
     } else if ([verb isEqualToString:@"import"]) {
-        id picker = [NSClassFromString(@"SGFontPicker") new];
+        // After a tap on the card that adds a font, the delegate of the picker it opened, so the card reloads as it does there.
+        UIDocumentPickerViewController *open = (UIDocumentPickerViewController *)self.nav.presentedViewController;
+        id picker = [open isKindOfClass:UIDocumentPickerViewController.class] ? open.delegate : [NSClassFromString(@"SGFontPicker") new];
+        [open dismissViewControllerAnimated:NO completion:nil];
+        NSLog(@"[harness] on screen %@, its delegate %@", open.class, [picker class]);
         NSMutableArray<NSURL *> *urls = [NSMutableArray array];
         for (NSString *path in [value componentsSeparatedByString:@","]) [urls addObject:[NSURL fileURLWithPath:path]];
         [picker documentPicker:[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFont] asCopy:YES] didPickDocumentsAtURLs:urls];
     } else if ([verb isEqualToString:@"delete"]) {
-        UIContextualAction *action = [table.delegate tableView:table trailingSwipeActionsConfigurationForRowAtIndexPath:[self pathFrom:value]].actions.firstObject;
-        NSLog(@"[harness] swipe on %@ offers %@", value, action.title ?: @"nothing");
-        if (action) action.handler(action, [UIView new], ^(BOOL done) {});
+        // The card's Delete, as VoiceOver reaches it; the long press that opens the menu needs a finger.
+        NSArray<NSString *> *at = [value componentsSeparatedByString:@":"];
+        NSMutableArray<UIControl *> *cards = [NSMutableArray array];
+        findViews([table cellForRowAtIndexPath:[self pathFrom:at[0]]].contentView, NSClassFromString(@"SGPictureCard"), cards);
+        NSLog(@"[harness] %lu cards: %@", (unsigned long)cards.count, [[cards valueForKey:@"accessibilityLabel"] componentsJoinedByString:@" / "]);
+        if (at[1].integerValue >= (NSInteger)cards.count) return;
+        UIAccessibilityCustomAction *action = cards[(NSUInteger)at[1].integerValue].accessibilityCustomActions.firstObject;
+        NSLog(@"[harness] card %@ offers %@", value, action.name ?: @"nothing");
+        if (action) action.actionHandler(action);
     } else if ([verb isEqualToString:@"dump"]) {
         NSDictionary *all = NSUserDefaults.standardUserDefaults.dictionaryRepresentation;
         for (NSString *key in [all.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
@@ -232,9 +258,8 @@ static SGModRow *thumbed(SGModRow *row) {
                 NSLog(@"[harness] stored %@ = %@", key, [all[key] isKindOfClass:NSNumber.class] && [all[key] integerValue] >= 0 ? [NSString stringWithFormat:@"%06lX", (long)[all[key] integerValue]] : all[key]);
         }
         NSLog(@"[harness] in effect: native #%06lX, redesign #%06lX", (long)SGAccentRGB(), (long)SGRAccentRGB());
-        // What Fonts.x's launch would get: the file registered again, and a font made from its name.
-        NSString *name = SGRegisterCustomFont();
-        NSLog(@"[harness] the launch registers %@, which makes %@", name, name ? [UIFont fontWithName:name size:13] : nil);
+        // What Fonts.x's launch would get.
+        NSLog(@"[harness] the launch finds %@", [SGCustomFontFaces() valueForKey:@"postscriptName"]);
         for (NSInteger section = 0; section < table.numberOfSections; section++) {
             NSMutableArray<NSString *> *rows = [NSMutableArray array];
             for (NSInteger row = 0; row < [table numberOfRowsInSection:section]; row++) {

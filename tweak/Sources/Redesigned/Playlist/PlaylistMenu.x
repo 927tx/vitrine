@@ -44,7 +44,7 @@ static NSString *const kMixClass = @"MixingDecoratedCapsuleButtonView";
 
 // The sheet's own measures and type: this draws on Spotify's sheet, not on a page of the redesign's, so it
 // takes the sheet's side margin and row height rather than the Kit's tokens, as Speed and pitch does.
-static const CGFloat kRowHeight = 56, kSideMargin = 16, kGlyphSide = 24, kGlyphGap = 16;
+static const CGFloat kLeastRowHeight = 56, kTextMargin = 12, kSideMargin = 16, kGlyphSide = 24, kGlyphGap = 16;
 
 static char kToolbarKey, kSortKey, kBlockKey, kDecidedKey;
 
@@ -251,8 +251,11 @@ static void layoutSort(UIView *page, SGRMirrorButton *pinned, SGRMirrorButton *m
     BOOL animate = changed && holder.window && SGUseLegacyGlass() && !SGRReduceMotion();
     if (animate) SGRGlassNoteLeaving(holder); // same morph as Queue Edit -> Close
     CGFloat width = collapsed ? side : 2 * side;
-    CGRect frame = CGRectMake(CGRectGetMaxX(more.frame) - width, CGRectGetMinY(more.frame), width, side);
-    CGPoint center = CGPointMake(more.center.x - (collapsed ? 0 : side), more.center.y);
+    // Sort is on the inner side of ⋯: at its left, and right to left at its right.
+    BOOL rtl = page.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    CGFloat inward = rtl ? side : -side;
+    CGRect frame = CGRectMake(rtl ? CGRectGetMinX(more.frame) : CGRectGetMaxX(more.frame) - width, CGRectGetMinY(more.frame), width, side);
+    CGPoint center = CGPointMake(more.center.x + (collapsed ? 0 : inward), more.center.y);
     if (previous && !changed && holder.superview == page && pinned.sharedGlass && more.sharedGlass &&
         CGRectEqualToRect(holder.frame, frame) && CGPointEqualToPoint(pinned.center, center)) return;
     if (!CGRectEqualToRect(holder.frame, frame)) holder.frame = frame;
@@ -264,17 +267,17 @@ static void layoutSort(UIView *page, SGRMirrorButton *pinned, SGRMirrorButton *m
         [page insertSubview:holder belowSubview:lower];
     pinned.sharedGlass = YES;
     more.sharedGlass = YES;
-    UIView *pane = SGRGlassGroupPillInside(holder, collapsed ? @[more] : @[pinned, more], &kPinnedGroupGlassKey, frame.size);
+    UIView *pane = SGRGlassGroupPillInside(holder, collapsed ? @[more] : rtl ? @[more, pinned] : @[pinned, more], &kPinnedGroupGlassKey, frame.size);
     SGRDarkenGlass(pane, &kPinnedGroupDimKey, side / 2, SGRBarDim);
     if (collapsed && SGUseLegacyGlass()) SGGlassInteractiveViaPeers(more, holder, pane, @[more]);
     objc_setAssociatedObject(holder, &kSortCollapsedKey, @(collapsed), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     sortVisibility(pinned, collapsed ? 0 : 1, animate);
     if (animate) {
-        // The sort glyph moves into the right circle while its hit target is
+        // The sort glyph moves into the circle of ⋯ while its hit target is
         // disabled. More stays fixed. Model positions remain layout-owned.
         CASpringAnimation *slide = [CASpringAnimation animationWithKeyPath:@"position.x"];
         slide.additive = YES;
-        slide.fromValue = @(collapsed ? -side : side);
+        slide.fromValue = @(collapsed ? inward : -inward);
         slide.toValue = @0;
         slide.stiffness = 320;
         slide.damping = 26;
@@ -365,6 +368,15 @@ void SGRPlaylistTakeCuration(UIView *cell) {
 @property (nonatomic, weak) UIView *pill;
 @end
 
+static UIFont *rowFont(void) {
+    return [UIFont systemFontOfSize:[UIFont preferredFontForTextStyle:UIFontTextStyleBody].pointSize weight:UIFontWeightRegular];
+}
+
+// Taller with the accessibility text sizes, whose words are higher than the sheet's row.
+static CGFloat rowHeight(void) {
+    return MAX(kLeastRowHeight, ceil(rowFont().lineHeight) + 2 * kTextMargin);
+}
+
 @implementation SGRMenuRow {
     UIImageView *_glyph;
     UILabel *_word;
@@ -380,8 +392,7 @@ void SGRPlaylistTakeCuration(UIView *cell) {
 
     _word = [UILabel new];
     _word.textColor = UIColor.whiteColor;
-    _word.font = [UIFont systemFontOfSize:[UIFont preferredFontForTextStyle:UIFontTextStyleBody].pointSize
-                                   weight:UIFontWeightRegular];
+    _word.font = rowFont();
     _word.userInteractionEnabled = NO;
     [self addSubview:_word];
 
@@ -404,10 +415,13 @@ void SGRPlaylistTakeCuration(UIView *cell) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect bounds = self.bounds;
-    _glyph.frame = CGRectMake(kSideMargin, round((bounds.size.height - kGlyphSide) / 2), kGlyphSide, kGlyphSide);
+    BOOL rtl = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
     CGFloat lead = kSideMargin + kGlyphSide + kGlyphGap;
+    _glyph.frame = CGRectMake(rtl ? bounds.size.width - kSideMargin - kGlyphSide : kSideMargin,
+                              round((bounds.size.height - kGlyphSide) / 2), kGlyphSide, kGlyphSide);
+    _word.textAlignment = rtl ? NSTextAlignmentRight : NSTextAlignmentLeft;
     [_word sizeToFit];
-    _word.frame = CGRectMake(lead, round((bounds.size.height - _word.bounds.size.height) / 2),
+    _word.frame = CGRectMake(rtl ? kSideMargin : lead, round((bounds.size.height - _word.bounds.size.height) / 2),
                              MAX(0, bounds.size.width - lead - kSideMargin), _word.bounds.size.height);
 }
 
@@ -460,17 +474,17 @@ void SGRPlaylistTakeCuration(UIView *cell) {
 
 - (CGFloat)wantedHeight {
     CGFloat height = 0;
-    for (SGRMenuRow *row in @[_sort, _mix]) height += row.hidden ? 0 : kRowHeight;
+    for (SGRMenuRow *row in @[_sort, _mix]) height += row.hidden ? 0 : rowHeight();
     return height;
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGFloat y = 0;
+    CGFloat y = 0, height = rowHeight();
     for (SGRMenuRow *row in @[_sort, _mix]) {
         if (row.hidden) continue;
-        row.frame = CGRectMake(0, y, self.bounds.size.width, kRowHeight);
-        y += kRowHeight;
+        row.frame = CGRectMake(0, y, self.bounds.size.width, height);
+        y += height;
     }
 }
 
@@ -581,10 +595,10 @@ static void install(UIViewController *menu) {
         return;
     }
 
-    CGRect frame = CGRectMake(0, 0, width, height);
     UIView *placed = inFooter ? table.tableFooterView : table.tableHeaderView;
-    if (placed == block && CGRectEqualToRect(block.frame, frame)) return;
-    block.frame = frame;
+    // The size alone: the table puts its footer under the rows, so its origin is never zero there.
+    if (placed == block && CGSizeEqualToSize(block.bounds.size, CGSizeMake(width, height))) return;
+    block.frame = CGRectMake(0, 0, width, height);
     if (inFooter) table.tableFooterView = block;
     else table.tableHeaderView = block;
     [table invalidateIntrinsicContentSize];

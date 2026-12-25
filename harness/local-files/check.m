@@ -3,6 +3,7 @@
 // Runs in its own defaults domain and Application Support, so nothing of the Mac's is touched. Exits
 // non-zero on the first wrong answer.
 #import <UIKit/UIKit.h>
+#import "Core/SGLog.h"
 #import "Shared/LocalFiles/LocalFiles.h"
 
 #define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "FAILED line %d: %s\n", __LINE__, #cond); exit(1); } } while (0)
@@ -18,6 +19,20 @@ int main(void) {
     @autoreleasepool {
         [NSUserDefaults.standardUserDefaults removeObjectForKey:SGKeyLocalFileEdits];
         NSString *uri = @"spotify:local:Daft+Punk:Discovery:One+More+Time%3A+Remix:320";
+
+        NSString *named = @"spotify:local:A:B:C:1";
+
+        // A cover name from a settings file made by hand is no way out of the covers' folder: what it points at stays.
+        NSString *outside = [SGLocalFileCoversDirectory() stringByAppendingPathComponent:@"../../outside"].stringByStandardizingPath;
+        [NSFileManager.defaultManager createDirectoryAtPath:SGLocalFileCoversDirectory() withIntermediateDirectories:YES attributes:nil error:nil];
+        [@"kept" writeToFile:outside atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        [NSUserDefaults.standardUserDefaults setObject:@{uri: @{@"cover": @"../../outside"}, named: @{@"title": @"Mine", @"number": @7, @"cover": @"gone.jpg"}} forKey:SGKeyLocalFileEdits];
+        CHECK(!SGLocalFileCoverPath(SGLocalFileEditFor(uri)) && !SGLocalFileCoverPath(@{@"cover": @".."}));
+        // Nor is a cover that did not come along with the settings: the names stay, and the file's own cover shows.
+        CHECK(!SGLocalFileEditFor(uri) && [SGLocalFileEditFor(named) isEqualToDictionary:(@{@"title": @"Mine", @"number": @7})]);
+        SGLocalFileSaveEdit(named, @{}, nil, NO);
+        SGLocalFileSaveEdit(uri, @{}, nil, NO);
+        CHECK(!SGLocalFileEditFor(uri) && [NSFileManager.defaultManager fileExistsAtPath:outside]);
 
         // The URI's own names, form decoded, and the bare URI as the key.
         NSDictionary *tags = SGLocalFileTags(uri);
@@ -67,6 +82,19 @@ int main(void) {
         SGLocalFileSaveEdit(uri, @{}, nil, NO);
         CHECK(!SGLocalFileEditFor(uri) && ![NSFileManager.defaultManager fileExistsAtPath:cover]);
         CHECK(!SGLocalFileInfo(@"spotify:local:too:few:parts"));
+
+        // The log says of a local file that it is one, and no more; a song's address stays whole.
+        NSString *line = SGLogLine([NSString stringWithFormat:@"lyrics: %@#2 ends with none (%@)", uri, uri]);
+        CHECK([line isEqualToString:@"lyrics: spotify:local:(file) ends with none (spotify:local:(file)"]);
+        CHECK([SGLogLine(@"play spotify:track:4uLU6hMCjMI75M1A2tKUQC") isEqualToString:@"play spotify:track:4uLU6hMCjMI75M1A2tKUQC"]);
+        // The same inside another address, encoded once in either case, and twice.
+        for (NSString *colon in @[@"%3A", @"%3a", @"%253A"]) {
+            NSString *encoded = [uri stringByReplacingOccurrencesOfString:@":" withString:colon];
+            line = SGLogLine([NSString stringWithFormat:@"open https://x.test/?uri=%@ now", encoded]);
+            CHECK([line isEqualToString:@"open https://x.test/?uri=spotify:local:(file) now"]);
+        }
+        NSString *song = @"open https://x.test/?uri=spotify%3Atrack%3A4uLU6hMCjMI75M1A2tKUQC from local";
+        CHECK([SGLogLine(song) isEqualToString:song]);
         printf("local files: all checks passed\n");
     }
     return 0;

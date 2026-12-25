@@ -2,12 +2,13 @@
 // tracks (vendor/vitrine-pixie/NativeDownloads/src/Spotify/OfflineLyrics.m); the sources are asked for each one in
 // turn, and the lines go into Spotify's own offline lyrics table (OfflineLyricsStore.swift). A removed download puts
 // back what was there. Only in builds where Pixie patched Spotify to read that table (SAPOfflineLyricsPatched), and
-// only while a lyrics source is on: with none, the mod leaves Spotify's lyrics alone.
+// nothing is saved with every lyrics source off: the mod then leaves Spotify's lyrics alone.
 //
 // Pixie's Lyrics page (Pixie Download Manager > Lyrics) drives the same queue through SGPixieLyricsBridge: it shows
 // what is saved, turns saving off and on, asks for the lyrics of every song already downloaded and deletes them all.
-// Without Pixie in the IPA nothing here runs: the notifications never come, nothing calls the bridge, and nothing is
-// read or written at launch.
+// Without Pixie in the IPA nothing here runs: the notifications never come, nothing calls the bridge, and
+// launch reads one setting and writes nothing.
+#import <Network/Network.h>
 #import <dlfcn.h>
 #import <stdatomic.h>
 #import "Core/SGCore.h"
@@ -65,13 +66,15 @@ BOOL SGPixieSavedLines(NSString *trackID, void (^done)(NSArray<SGKaraokeLine *> 
 }
 static BOOL savingOn(void) {
     id value = [NSUserDefaults.standardUserDefaults objectForKey:kSavingKey];
-    return value ? [value boolValue] : YES;
+    return [value isKindOfClass:NSNumber.class] ? [value boolValue] : YES;
 }
 // Main queue: the tracks still to ask for, in order, and whether one is being asked for now.
 static NSMutableOrderedSet<NSString *> *sg_pending;
 static NSString *sg_asking;
 // The download of the track being asked for was removed meanwhile: its answer is not saved.
 static BOOL sg_askingRemoved;
+// Cancel was tapped meanwhile and it was the Lyrics page's or a refresh's: its answer is saved, but it is not asked for again.
+static BOOL sg_askingCancelled;
 // Names from Pixie's catalog, so a song asked for from the Lyrics page needs no metadata request.
 static NSMutableDictionary<NSString *, NSDictionary *> *sg_names;
 // The Lyrics page's batch: the tracks it asked for and how each ended.
@@ -90,7 +93,8 @@ static BOOL sg_statsLoaded, sg_statsLoading;
 // the new ones, as Eevee does after a provider switch, one at a time with a pause between them (askNext). The old lines
 // stay until the new ones are saved, and stay for good where the new sources have none.
 static NSString *const kSourcesKey = @"spotifyglass.pixieOfflineLyricsSources";
-// Saved songs still to ask the current sources for, kept across launches so a refresh cut short goes on.
+// Songs still to ask the current sources for, kept across launches: saved ones of a refresh cut short, and ones whose
+// request failed or that came while there was no network.
 static NSString *const kRefreshKey = @"spotifyglass.pixieOfflineLyricsRefresh";
 static NSMutableOrderedSet<NSString *> *sg_refresh;
 
@@ -109,6 +113,8 @@ static void setup(void) {
     sg_names = [NSMutableDictionary dictionary];
     sg_batch = [NSMutableSet set];
     sg_refresh = [NSMutableOrderedSet orderedSet];
+    for (id trackID in [NSUserDefaults.standardUserDefaults arrayForKey:kRefreshKey])
+        if ([trackID isKindOfClass:NSString.class]) [sg_refresh addObject:trackID];
 }
 static void askNext(void);
 
@@ -142,7 +148,7 @@ static void saveRefresh(void) {
         SGPrefsWriteUnmemoized(^{ [defaults removeObjectForKey:kRefreshKey]; });
     }
 }
-// Asks the current sources again for these saved songs, shown on the Lyrics page as a batch.
+// Asks the current sources again for these songs, shown on the Lyrics page as a batch.
 static void queueRefresh(NSArray<NSString *> *ids) {
     if (!ids.count) return;
     if (!sg_batch.count) sg_batchTotal = sg_batchDone = sg_batchSaved = sg_batchFailed = sg_batchNotFound = sg_batchSkipped = 0;
@@ -165,11 +171,8 @@ static void checkSources(void) {
     static BOOL resumed;
     if (!resumed) {
         resumed = YES;
-        NSMutableArray<NSString *> *left = [NSMutableArray array];
-        for (id trackID in [defaults arrayForKey:kRefreshKey])
-            if ([trackID isKindOfClass:NSString.class] && [sg_saved containsObject:trackID]) [left addObject:trackID];
-        if (left.count) SGLog(@"offline lyrics: going on with %lu songs to ask the current sources for", (unsigned long)left.count);
-        queueRefresh(left);
+        if (sg_refresh.count) SGLog(@"offline lyrics: going on with %lu songs to ask the current sources for", (unsigned long)sg_refresh.count);
+        queueRefresh([NSArray arrayWithArray:sg_refresh.array]);
     }
     NSString *now = sourcesSignature(), *before = [defaults stringForKey:kSourcesKey];
     if ([now isEqualToString:before]) return;
@@ -201,6 +204,13 @@ static void readStatistics(void) {
     }];
 }
 
+// Saving can be switched on at any time, which is a change of the defaults too: until then nothing is read.
+static void sourcesMayHaveChanged(void) {
+    if (!savingOn()) return;
+    if (sg_statsLoaded) checkSources();
+    else readStatistics();
+}
+
 static NSArray<NSString *> *trackIDs(NSArray *uris) {
     NSMutableArray *ids = [NSMutableArray array];
     for (NSString *uri in uris)
@@ -222,19 +232,45 @@ static const NSTimeInterval kPause = 1;
 // Main queue: the pause after a song is running.
 static BOOL sg_resting;
 
+// Main queue. With no network nothing is asked for; once it is back, the songs whose request failed are asked for again.
+static BOOL sg_offline;
+static void watchNetwork(void) {
+    static nw_path_monitor_t monitor;
+    if (monitor) return;
+    monitor = nw_path_monitor_create();
+    nw_path_monitor_set_queue(monitor, dispatch_get_main_queue());
+    nw_path_monitor_set_update_handler(monitor, ^(nw_path_t path) {
+        BOOL offline = nw_path_get_status(path) == nw_path_status_unsatisfied;
+        if (offline == sg_offline) return;
+        sg_offline = offline;
+        SGLog(@"offline lyrics: %@, %lu songs to ask for again", offline ? @"no network" : @"the network is back", (unsigned long)sg_refresh.count);
+        if (offline || !SGLyricsEnabled() || !savingOn()) return;
+        queueRefresh([NSArray arrayWithArray:sg_refresh.array]);
+        askNext();
+    });
+    nw_path_monitor_start(monitor);
+}
+
 // One track at a time, so a playlist does not ask every source for every song at once; the playing song goes first.
 static void askNext(void) {
     if (sg_asking || sg_resting || !sg_pending.count) return;
+    watchNetwork();
+    if (sg_offline) {
+        // Kept, in case Spotify is closed before the network is back.
+        [sg_refresh unionOrderedSet:sg_pending];
+        saveRefresh();
+        return;
+    }
     NSString *playing = SGKaraokePlayingTrack();
     NSString *trackID = playing && [sg_pending containsObject:playing] ? playing : sg_pending.firstObject;
     [sg_pending removeObject:trackID];
     sg_asking = trackID;
-    sg_askingRemoved = NO;
+    sg_askingRemoved = sg_askingCancelled = NO;
     // A refresh asks the current sources, not the answer Vitrine kept in memory under the old ones.
     BOOL refreshing = [sg_refresh containsObject:trackID];
     if (refreshing) SGLyricsRestoreKept(trackID, nil);
-    void (^next)(void) = ^{
-        if (refreshing && [sg_refresh containsObject:trackID]) {
+    void (^next)(BOOL) = ^(BOOL answered) {
+        if (refreshing && answered && [sg_refresh containsObject:trackID]) {
             [sg_refresh removeObject:trackID];
             saveRefresh();
         }
@@ -249,10 +285,20 @@ static void askNext(void) {
         // Most sources search by name, and the player names only what it plays.
         SGLyricsNoteTrackNames(trackID, metadata[@"name"], metadata[@"artist_name"]);
         SGLyricsFetchFilled(trackID, ^(SGLyricsResult *result) {
+            // The sources keep an answer for a song that has no lyrics, and none when a request failed.
+            if (!result && !sg_askingRemoved && !SGLyricsKeptAnswer(trackID)) {
+                BOOL again = savingOn() && !sg_askingCancelled;   // turned off or cancelled while it was out
+                SGLog(@"offline lyrics: a request failed for %@, %@", trackID, again ? @"asked again at the next launch or once the network is back" : @"cancelled");
+                if (again) [sg_refresh addObject:trackID];
+                saveRefresh();
+                batchNote(trackID, &sg_batchFailed);
+                next(NO);
+                return;
+            }
             if (!result.texts.count || sg_askingRemoved) {
                 if (!sg_askingRemoved) SGLog(@"offline lyrics: no lyrics for %@", trackID);
                 batchNote(trackID, sg_askingRemoved ? NULL : &sg_batchNotFound);
-                next();
+                next(YES);
                 return;
             }
             [SGOfflineLyricsStore save:trackID texts:result.texts starts:result.starts synced:result.synced
@@ -267,7 +313,7 @@ static void askNext(void) {
                         readStatistics();
                     }
                     batchNote(trackID, error ? &sg_batchFailed : &sg_batchSaved);
-                    next();
+                    next(YES);
                 });
             }];
         });
@@ -317,9 +363,12 @@ static void askNext(void) {
 }
 + (void)cancelDownloads {
     setup();
-    [sg_pending removeObjectsInArray:sg_batch.allObjects];
-    [sg_batch removeAllObjects];
     // Stopped by the user: a refresh of saved songs stops too (they keep the lines they have).
+    if (sg_asking && ([sg_batch containsObject:sg_asking] || [sg_refresh containsObject:sg_asking])) sg_askingCancelled = YES;
+    [sg_pending removeObjectsInArray:sg_batch.allObjects];
+    // With no network sg_refresh holds what a download asked for itself too: that song has nothing saved yet, and stays.
+    for (NSString *trackID in sg_refresh) if ([sg_saved containsObject:trackID]) [sg_pending removeObject:trackID];
+    [sg_batch removeAllObjects];
     [sg_refresh removeAllObjects];
     saveRefresh();
     sg_scanning = NO;
@@ -328,7 +377,10 @@ static void askNext(void) {
 + (void)setDownloadsEnabled:(BOOL)enabled {
     setup();
     [NSUserDefaults.standardUserDefaults setBool:enabled forKey:kSavingKey];
-    if (!enabled) [self cancelDownloads];
+    if (!enabled) {
+        [sg_pending removeAllObjects];
+        [self cancelDownloads];
+    }
     changed();
 }
 + (void)beginLibraryScan {
@@ -395,15 +447,9 @@ static void askNext(void) {
 @end
 
 %ctor {
-    if (!SGLyricsEnabled()) return;
     setup();
-    // Pixie posts on the main queue; queue:nil runs the blocks there without waiting on it.
-    [NSNotificationCenter.defaultCenter addObserverForName:@"SAPOfflineLyricsRequested" object:nil queue:nil
-                                                usingBlock:^(NSNotification *note) {
-        if (!patched() || !savingOn()) return;
-        [sg_pending addObjectsFromArray:trackIDs(note.userInfo[@"tracks"])];
-        askNext();
-    }];
+    // Pixie posts on the main queue; queue:nil runs the blocks there without waiting on it. A removed download takes its
+    // saved lyrics with it with every source off too.
     [NSNotificationCenter.defaultCenter addObserverForName:@"SAPOfflineLyricsRemoved" object:nil queue:nil
                                                 usingBlock:^(NSNotification *note) {
         if (!patched()) return;
@@ -423,14 +469,20 @@ static void askNext(void) {
             dispatch_async(dispatch_get_main_queue(), ^{ sg_statsLoaded = NO; changed(); });
         }];
     }];
+    if (!SGLyricsEnabled()) return;
+    [NSNotificationCenter.defaultCenter addObserverForName:@"SAPOfflineLyricsRequested" object:nil queue:nil
+                                                usingBlock:^(NSNotification *note) {
+        if (!patched() || !savingOn()) return;
+        [sg_pending addObjectsFromArray:trackIDs(note.userInfo[@"tracks"])];
+        askNext();
+    }];
     // Pixie's dylib loads with the app's other libraries, all before the main queue first runs (under LiveContainer
     // too: one dlopen loads them all), though its constructor may run after this one. So whether it patched Spotify
     // is asked on the main queue's first turn. Without Pixie patched() is NO and nothing is read. Then: a refresh cut
     // short goes on, and changed sources start one.
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!patched() || !savingOn()) return;
-        if (sg_statsLoaded) checkSources();
-        else readStatistics();
+        if (!patched()) return;
+        sourcesMayHaveChanged();
         // The Lyrics settings live in the standard defaults. The change is posted on the thread that wrote the
         // default, often one of Spotify's own: it is taken there (no queue), never waited for on the main queue,
         // since a writer that waits for the main queue while the main queue waits for it hangs the app (seen at an
@@ -439,8 +491,12 @@ static void askNext(void) {
         [NSNotificationCenter.defaultCenter addObserverForName:SGImportedLRCDidChangeNotification object:nil
                                                          queue:nil usingBlock:^(__unused NSNotification *note) {
             sg_importedFiles = nil;
-            if (sg_statsLoaded) checkSources();
-            else readStatistics();
+            sourcesMayHaveChanged();
+        }];
+        // A song saved under another version's name, as Spotify listed it: its saved lines may be that version's.
+        [NSNotificationCenter.defaultCenter addObserverForName:SGLyricsRenamedNotification object:nil
+                                                         queue:nil usingBlock:^(NSNotification *note) {
+            if (savingOn() && [sg_saved containsObject:note.object]) queueRefresh(@[note.object]);
         }];
         static atomic_bool scheduled;
         [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification object:nil
@@ -448,8 +504,7 @@ static void askNext(void) {
             if (atomic_exchange(&scheduled, true)) return;
             dispatch_async(dispatch_get_main_queue(), ^{
                 atomic_store(&scheduled, false);
-                if (sg_statsLoaded) checkSources();
-                else readStatistics();
+                sourcesMayHaveChanged();
             });
         }];
     });

@@ -63,7 +63,7 @@ static const CFTimeInterval kSettle = 0.8;
 - (CGFloat)heightForWidth:(CGFloat)width {
     if (_fitted == width) return _height;
     _fitted = width;
-    _label.font = SGCappedFont(SGTitleFont(), 22);
+    _label.font = SGCappedFont(SGBoldTitleFont(), 22);
     UIButtonConfiguration *look = _button.configuration;
     look.attributedTitle = [[NSAttributedString alloc] initWithString:SGL(@"Restart") attributes:@{NSFontAttributeName: _label.font}];
     look.titleLineBreakMode = NSLineBreakByClipping;
@@ -105,7 +105,8 @@ static const CFTimeInterval kSettle = 0.8;
 
 @end
 
-static __weak UIViewController *sg_page, *sg_hiddenOn;
+static __weak UIViewController *sg_page;
+static __weak UIViewController *sg_hiddenOn;
 static __weak UINavigationController *sg_nav;
 static __weak SGRestartBar *sg_bar;   // the one over sg_nav, nil while no setting waits
 
@@ -178,10 +179,14 @@ void SGHideRestartBar(UIViewController *page, BOOL hidden) {
     update(NO);
 }
 
-// As wide as the table's cards.
-static CGFloat widthIn(UIView *host, UITableView *table) {
+// As wide as the table's cards, `x` its left end.
+static CGFloat widthIn(UIView *host, UITableView *table, CGFloat *x) {
+    CGFloat width;
+    if (SGPageBarSpan(host, table, kWidest, x, &width)) return width;
     UIEdgeInsets safe = host.safeAreaInsets;
-    return MIN(host.bounds.size.width - 2 * MAX(MAX(kSide, table.layoutMargins.left), MAX(safe.left, safe.right)), kWidest);
+    width = MIN(host.bounds.size.width - 2 * MAX(MAX(kSide, table.layoutMargins.left), MAX(safe.left, safe.right)), kWidest);
+    *x = CGRectGetMidX(host.bounds) - width / 2;
+    return width;
 }
 
 CGFloat SGRestartBarRoom(UITableView *table) {
@@ -189,7 +194,8 @@ CGFloat SGRestartBarRoom(UITableView *table) {
     if (!bar.shown) return 0;
     UIView *host = sg_nav.viewIfLoaded;
     if (!table.window || ![table isDescendantOfView:host]) return 0;
-    return [bar heightForWidth:widthIn(host, table)] + 2 * kGap;
+    CGFloat x;
+    return [bar heightForWidth:widthIn(host, table, &x)] + 2 * kGap;
 }
 
 static void place(UITableView *table, CGFloat bottom, BOOL animated) {
@@ -197,10 +203,10 @@ static void place(UITableView *table, CGFloat bottom, BOOL animated) {
     if (!bar.shown) return;
     UIView *host = sg_nav.viewIfLoaded;
     if (!table.window || table != sg_page.viewIfLoaded) return;
-    CGFloat width = widthIn(host, table), height = [bar heightForWidth:width];
+    CGFloat x, width = widthIn(host, table, &x), height = [bar heightForWidth:width];
     CGFloat covered = MAX(bottom + table.safeAreaInsets.bottom, host.safeAreaInsets.bottom);
     CGRect bounds = CGRectMake(0, 0, width, height);
-    CGPoint center = CGPointMake(CGRectGetMidX(host.bounds), CGRectGetHeight(host.bounds) - covered - kGap - height / 2);
+    CGPoint center = CGPointMake(x + width / 2, CGRectGetHeight(host.bounds) - covered - kGap - height / 2);
     if (CGRectEqualToRect(bar.bounds, bounds) && CGPointEqualToPoint(bar.center, center)) return;
     void (^move)(void) = ^{
         bar.bounds = bounds;

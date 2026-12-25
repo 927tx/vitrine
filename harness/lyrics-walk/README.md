@@ -35,8 +35,10 @@ redesigned player's ⋯ (`LyricsPick.m`, issue #67). Every source is answered by
 - the saved lyrics (`LyricsCache.m`, the walk's answers written to disk), kept in a temporary folder made
   for the run:
   - a walk's answer is read back from its file with no source asked, with its credit;
-  - "no lyrics", a pick and an answer found while a request failed are not saved, and a local file's id
-    writes no file;
+  - a pick and an answer found while a request failed are not saved, and a local file's id writes no file;
+  - "no lyrics" and an instrumental are saved in a folder of their own, and no source is asked for a week: not after a
+    failed or refused request, not from a damaged file, one of another order or version or one asked for under other
+    names, and not once the song is fetched again or the saved lyrics are deleted;
   - a file saved under another sources order is not read;
   - an imported LRC file wins over a saved file;
   - lyrics that are not timed word by word are asked for again once their file is 30 days old, and the saved
@@ -45,12 +47,31 @@ redesigned player's ⋯ (`LyricsPick.m`, issue #67). Every source is answered by
   - Fetch Lyrics Again deletes the file, the pick and the sources' kept answers;
   - 500 files are kept: of 501 saved, the one read longest ago is deleted.
 
+- a track that plays under another name or length than it was asked for under:
+  - it is asked for again and the lines that show are replaced; who waits for its first walk gets the second's;
+  - names the player gives for a moment as the track starts are not asked under, and two names in turn are asked under
+    three times at most;
+  - an artist more or a second's difference changes nothing, nor does it with a source picked for the track;
+  - saved lyrics asked for under the right names are used whatever the track was listed as;
+  - with nothing under the new name, or a request that failed, the lyrics there were stand.
+
+- lyrics found for a track once kept as having none take it off the ones without lyrics;
+- while Spicy Lyrics refuses the key, a walk that asked it saves nothing, and the song is asked for again once the key works;
+- a change of the translation language or of Prefer word-by-word timing drops the kept answers but the user's picks and
+  "no lyrics", starts a walk under way over, and tells the lyrics page of the song playing alone;
+- a change of the sources' order does the same and lets "no lyrics" go too, and deleting the saved lyrics leaves none of
+  them in memory.
+
 - starred words (`LyricsWords.m`), with made-up lines:
   - the lyrics go out as they are, the words come in after them in the lines shown and in the page's text, and
     the other sources are asked in order only until every word is in; the credit and the timing stay;
   - the words are read back from the saved file with no source asked, and the file keeps its fetch date;
   - the switch puts the stars back and the words in again without asking, and with it off nothing is asked;
   - a word no source has is asked about once, also after a relaunch, and again a day later when a request failed;
+  - dashes that pause ask nothing, one that stands for a word asks as a star does, LRCLIB as the only source is asked for
+    another of its copies, and a song saved before dashes were looked at is filled when it next plays;
+  - a date to ask again after that an older matcher left does not hold back saved lyrics or a pick, expired or not: they
+    are asked about once more, and kept when no source has the word;
   - an imported file is left as it is;
   - page text from another source than the lines gets the same words;
   - a pick and Automatic each have their own words, and a pick made while words are looked for ends the look.

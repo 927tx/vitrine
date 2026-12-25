@@ -16,9 +16,11 @@
 //   by malloc_logger, so Apple's reverb unit is counted too), a sample rate change, an effect that breaks, a thread changing
 //   settings while another processes, and what each effect costs per 1024-frame block.
 //
-//     ./build.sh && build/audio-effects <song> <out dir>
+//     ./build.sh                                     over sound it makes itself
+//     build/audio-effects <song> <out dir>
 //     ./build.sh thread && build/audio-effects-thread <song> <out dir> stress     (and address)
 #import <Foundation/Foundation.h>
+#import <malloc/malloc.h>
 #import <Accelerate/Accelerate.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <mach/mach_time.h>
@@ -112,6 +114,21 @@ static Audio decode(NSString *path, double rate, double seconds) {
     }
     ExtAudioFileDispose(file);
     audio.frames = done;
+    return audio;
+}
+
+// What plays when no song is given: chords that change every second, a beat of noise twice a second, and sides that differ.
+static Audio madeSong(double seconds) {
+    static const double roots[] = {110, 146.83, 98, 164.81};
+    Audio audio = makeAudio((size_t)(kRate * seconds));
+    uint32_t noise = 7;
+    for (size_t i = 0; i < audio.frames; i++) {
+        double t = i / kRate, root = roots[(size_t)t % 4], beat = exp(-18 * fmod(t, 0.5));
+        noise = noise * 1664525u + 1013904223u;
+        double hit = beat * 0.3 * ((int32_t)noise / 2147483648.0);
+        audio.left[i] = (float)(0.22 * sin(2 * M_PI * root * t) + 0.12 * sin(2 * M_PI * root * 5 * t) + 0.05 * sin(2 * M_PI * 6000 * t) + hit);
+        audio.right[i] = (float)(0.22 * sin(2 * M_PI * root * t) + 0.12 * sin(2 * M_PI * root * 3 * t) + 0.05 * sin(2 * M_PI * 9000 * t) - hit);
+    }
     return audio;
 }
 
@@ -729,6 +746,10 @@ static void checkLiveprog(void) {
     CHECK(ok && l < -120 && fabs(r - 20 * log10(0.5)) < 0.01, "a script swapping the channels: left %.0f dB, right %.2f dB", l, r);
     freeAudio(left);
 
+    ok = SGDSPEngineSetLiveprog(engine, true, "\xEF\xBB\xBF@sample\nspl0 *= 0.4;\nspl1 *= 0.4;\n", error, sizeof error);
+    double marked = stepGain(engine, 1000, 0.5, kRate, NULL);
+    CHECK(ok && fabs(marked - 20 * log10(0.4)) < 0.01, "a byte order mark before a first line's @sample: %+.3f dB", marked);
+
     const char *gain = "desc: gain\n// a comment\nslider1:-6<-24,24,0.1>Gain (dB)\n\n@init\ng = 10^(slider1/20);\n@sample\nspl0 *= g;\nspl1 *= g;\n";
     ok = SGDSPEngineSetLiveprog(engine, true, gain, error, sizeof error);
     double measured = stepGain(engine, 1000, 0.5, kRate, NULL);
@@ -946,6 +967,17 @@ static void checkCompander(void) {
     for (int i = 0; i < 24; i++) worst = fmax(worst, fabs(stepGain(engine, 30 * pow(600, i / 23.0), 0.25, kRate, NULL)));
     CHECK(worst < 0.02, "every band at 0: flat from 30 Hz to 18 kHz within %.4f dB", worst);
     SGDSPEngineFree(engine);
+    // A hands-free call's rates, where the top crossovers do not fit under half the rate.
+    const double low[] = {8000, 16000};
+    for (int r = 0; r < 2; r++) {
+        engine = SGDSPEngineCreate(low[r]);
+        allOff(engine);
+        SGDSPEngineSetCompander(engine, true, 0.22, kCompanderFrequencies, zeros);
+        worst = 0;
+        for (int i = 0; i < 16; i++) worst = fmax(worst, fabs(stepGain(engine, 60 * pow(0.4 * low[r] / 60, i / 15.0), 0.25, low[r], NULL)));
+        CHECK(worst < 0.02 && SGDSPEngineDropBroken(engine) < 0, "at %.0f Hz it runs, flat within %.4f dB", low[r], worst);
+        SGDSPEngineFree(engine);
+    }
     const double *settings[] = {plus, minus};
     for (int s = 0; s < 2; s++) {
         engine = SGDSPEngineCreate(kRate);
@@ -1304,6 +1336,41 @@ static void checkRate(Audio song) {
     SGDSPEngineFree(engine);
 }
 
+static void checkDrop(Audio song) {
+    printf("\neffects dropped (the master switch going off)\n");
+    SGDSPEngine *engine = SGDSPEngineCreate(kRate);
+    allOff(engine);
+    size_t before = mstats().bytes_used;
+    allOn(engine);
+    Audio a = copyAudio(song);
+    a.frames = (size_t)kRate;
+    run(engine, a, kPattern1024);
+    freeAudio(a);
+    // One on its way out as well: its fade is never heard.
+    SGDSPEngineSetReverb(engine, false, 0, 0);
+    size_t held = mstats().bytes_used;
+    SGDSPEngineDropEffects(engine);
+    size_t after = mstats().bytes_used;
+    // A sanitizer has a malloc of its own, which this count does not see into.
+#if !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer)
+    CHECK(held > before + 100000 && after < before + 20000, "%zu KB held by the effects, %zd KB left after the drop", (held - before) / 1024,
+          ((ssize_t)after - (ssize_t)before) / 1024);
+#else
+    (void)before, (void)held, (void)after;
+#endif
+    SGDSPEngineSetOutput(engine, 0, -0.1, 60);
+    SGDSPEngineRestart(engine);
+    Audio quiet = copyAudio(song), out = copyAudio(song);
+    quiet.frames = out.frames = (size_t)kRate * 2;
+    run(engine, out, kPatternMixed);
+    float largest;
+    size_t differ = delayedDifferences(quiet, out, &largest);
+    CHECK(differ == 0, "the output is then the input one block later (%zu differ)", differ);
+    freeAudio(quiet);
+    freeAudio(out);
+    SGDSPEngineFree(engine);
+}
+
 static void checkCost(Audio song) {
     printf("\ncost per 1024-frame block at 48 kHz (21.33 ms of sound), 20 s of the song\n");
     SGDSPEngine *engine = SGDSPEngineCreate(kRate);
@@ -1359,6 +1426,7 @@ static void *hammer(void *context) {
         } else {
             setEffect(h->engine, (Effect)(i % kEffectCount), (i / kEffectCount) % 2 == 0);
             if (i % 7 == 0) SGDSPEngineSetOutput(h->engine, (i % 7) - 3.0, -0.1 - (i % 5), 30 + i % 100);
+            if (i % 31 == 0) SGDSPEngineDropEffects(h->engine);
         }
         h->longestMS = fmax(h->longestMS, ticksToMS(mach_absolute_time() - start));
         i++;
@@ -1430,23 +1498,24 @@ static void checkStress(Audio song, bool quick) {
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         setvbuf(stdout, NULL, _IOLBF, 0);
-        if (argc < 3) {
-            printf("usage: %s <song> <out dir> [stress]\n", argv[0]);
+        if (argc == 2) {
+            printf("usage: %s [<song> <out dir> [stress]]\n", argv[0]);
             return 2;
         }
-        sg_outDir = @(argv[2]);
+        sg_outDir = argc > 2 ? @(argv[2]) : [[@(argv[0]) stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"out"];
         bool stressOnly = argc > 3 && !strcmp(argv[3], "stress");
         [NSFileManager.defaultManager createDirectoryAtPath:sg_outDir withIntermediateDirectories:YES attributes:nil error:nil];
 #if SG_COUNTS_ALLOCATIONS
         malloc_logger = countAllocation;
 #endif
-        Audio song = decode(@(argv[1]), kRate, stressOnly ? 12 : 60);
+        Audio song = argc > 2 ? decode(@(argv[1]), kRate, stressOnly ? 12 : 60) : madeSong(21);
         printf("song: %.1f s at %.0f Hz\n", song.frames / kRate, kRate);
         makeRoom();
         if (stressOnly) {
             checkConvolver(song);
             checkStress(song, true);
             checkRate(song);
+            checkDrop(song);
             checkBroken();
             checkLiveprog();
         } else {
@@ -1469,6 +1538,7 @@ int main(int argc, const char *argv[]) {
             checkCrossfades();
             checkAllOn(song);
             checkRate(song);
+            checkDrop(song);
             checkBroken();
             checkStress(song, false);
             checkCost(song);

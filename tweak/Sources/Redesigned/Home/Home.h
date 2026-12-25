@@ -5,7 +5,7 @@
 //                      cards stay unless switched off; video and playlist previews and the song suggestions
 //                      stay only when switched on; episode cards and any new kind collapse. The DJ loses its
 //                      heading, and the flags the redesign forces on Home
-//     HomePreviews.m   the preview cards taken out of the feed before Spotify builds them
+//     HomePreviews.m   whether the preview cards are taken out of the feed before Spotify builds them
 //     HomeShelves.m    a shelf's identity from its heading, the shelves seen lately and which are hidden
 //     HomeFeed.swift   every section's shelf identity from Spotify's model of the feed, built or not
 //     HomeSettings.m   the Home page of Mod Settings: Top picks, what stays on Home, one switch per shelf
@@ -17,6 +17,7 @@
 //     HomeTopPicks.x   Top picks: the shelf nearest the top drawn large and moved above the shortcuts, each card
 //                      the cover over a footer in its color
 //     MadeForYouCovers.x  Made For You, a Hub page opened from Home: its cards' covers at Home's radius
+//     HomeMovingCovers.m  the album cards whose covers move while Home rests, each read by HomeCardAlbum.swift
 //     HomePerf.x       FLEX builds: the frames of each scroll of Home and the time the hooks above took
 //
 // Every hook installs only while Redesigned UI is on (SGRedesignedUI).
@@ -63,6 +64,10 @@ BOOL SGRHomeFollowingFeed(UIView *view);
 #define SGRKeyHomeShelfHidePrefix @"spotifyglass.redesign.home.hide.shelf."
 // The shelves seen lately: identity -> the date it was last on Home (HomeShelves.m).
 #define SGRKeyHomeShelvesSeen @"spotifyglass.redesign.home.shelvesSeen"
+
+// HomeMovingCovers.m: a shelf card was laid out, or came on screen (`entered`), and an album's cover on it may move while
+// the page rests (Kit/SGRRestingCovers.h).
+void SGRHomeNoteMovingCard(UIView *card, BOOL entered);
 
 @class SGModRow;
 SGModRow *SGRHomeTopPicksRow(void);

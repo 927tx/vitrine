@@ -39,7 +39,7 @@ spotifyglass_CFLAGS := -fobjc-arc -ISources -DSG_VERSION=\"$(SG_VERSION)\"
 # SG_DRIVER=1 for those, and every other build (make release, the release workflow's .deb) leaves it out.
 SG_DRIVER ?= 0
 spotifyglass_CFLAGS += -DSG_DRIVER=$(SG_DRIVER)
-spotifyglass_FRAMEWORKS := UIKit QuartzCore UniformTypeIdentifiers MediaPlayer CoreImage AudioToolbox AVFoundation AVKit CoreMedia CoreVideo CoreHaptics Accelerate CoreMotion CoreML CoreText OSLog PhotosUI ImageIO Vision NaturalLanguage
+spotifyglass_FRAMEWORKS := UIKit QuartzCore UniformTypeIdentifiers MediaPlayer CoreImage AudioToolbox AVFoundation AVKit CoreMedia CoreVideo CoreHaptics Accelerate CoreMotion CoreML CoreText OSLog PhotosUI ImageIO Vision NaturalLanguage Network Metal
 # zlib unpacks KuGou's KRC lyrics (Shared/LyricsSources/KuGou.m).
 spotifyglass_LIBRARIES := z sqlite3
 # Logos hooks go through the Objective-C runtime, not Substrate. The dylib still links CydiaSubstrate,
@@ -63,11 +63,7 @@ spotifyglass.all.tweak.variables: sg-audio
 sg-audio:
 	@$(MAKE) --no-print-directory -C $(SG_AUDIO) PLATFORM=ios
 
-# The layers of Sources/ stay apart (scripts/check-layers.sh): an import across them fails the build.
-# The traps AGENTS.md lists that a script can see fail it too (scripts/check-traps.sh).
-# The app language tables hold to one set of lines (scripts/check-languages.py), or the build fails too.
-# A copy of tweak/ made without the scripts beside it builds unchecked.
+# The source checks (scripts/check.sh, the same ones `make check` and every pull request run) fail the build: layers,
+# known traps, settings and language tables. A copy of tweak/ made without the scripts beside it builds unchecked.
 before-all::
-	@if [ -x ../scripts/check-layers.sh ]; then ../scripts/check-layers.sh Sources; fi
-	@if [ -x ../scripts/check-traps.sh ]; then ../scripts/check-traps.sh Sources; fi
-	@if [ -f ../scripts/check-languages.py ]; then python3 ../scripts/check-languages.py Sources; fi
+	@if [ -x ../scripts/check.sh ]; then ../scripts/check.sh sources; fi

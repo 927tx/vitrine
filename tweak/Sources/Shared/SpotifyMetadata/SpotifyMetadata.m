@@ -30,6 +30,13 @@ void SGSpotifyMetadata(NSData *body, void (^done)(NSData *data, NSInteger status
     ask(@"https://spclient.wg.spotify.com/extended-metadata/v0/extended-metadata", @"application/x-protobuf", nil, body, done);
 }
 
+void SGSpotifyList(NSString *list, void (^done)(NSData *reply, NSInteger status)) {
+    ask([@"https://spclient.wg.spotify.com/playlist/v2/list/" stringByAppendingString:list], @"application/x-protobuf", nil, nil, ^(NSData *data, NSInteger status, NSError *error) {
+        if (status != 200) SGLog(@"spotify metadata: a list, status %ld, %@", (long)status, SGErrorCode(error));
+        dispatch_async(dispatch_get_main_queue(), ^{ done(status == 200 ? data : nil, status); });
+    });
+}
+
 void SGSpotifyJSON(NSString *path, void (^done)(id json, NSInteger status)) {
     ask([@"https://spclient.wg.spotify.com/" stringByAppendingString:path], @"application/json", nil, nil, ^(NSData *data, NSInteger status, NSError *error) {
         id json = status == 200 && data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
@@ -59,7 +66,7 @@ void SGSpotifyAlbumTracks(NSString *albumURI, void (^done)(NSArray<NSString *> *
         NSString *reason;
         NSArray *uris = SGAlbumTracksIn(context, albumURI, &reason);
         if (failure || status != 200) {
-            SGLog(@"spotify metadata: context-resolve status %ld, %@", (long)status, failure);
+            SGLog(@"spotify metadata: context-resolve status %ld, %@", (long)status, SGErrorCode(failure));
             reason = @"Spotify could not load the album. Try again.";
         }
         dispatch_async(dispatch_get_main_queue(), ^{ done(uris, reason); });
@@ -120,7 +127,7 @@ void SGSpotifyShowCover(NSString *showURI, void (^done)(UIImage *cover)) {
         NSURL *url = [NSURL URLWithString:[@"https://i.scdn.co/image/" stringByAppendingString:picture]];
         [[NSURLSession.sharedSession dataTaskWithURL:url completionHandler:^(NSData *bytes, NSURLResponse *response, NSError *error) {
             UIImage *cover = bytes ? [[UIImage imageWithData:bytes] imageByPreparingForDisplay] : nil;
-            SGLog(@"spotify metadata: show cover %@", cover ? NSStringFromCGSize(cover.size) : error);
+            SGLog(@"spotify metadata: show cover %@", cover ? NSStringFromCGSize(cover.size) : SGErrorCode(error));
             finish(cover);
         }] resume];
     });

@@ -150,7 +150,8 @@ static void inset(UIView *square) {
     if (layer.cornerCurve != kCACornerCurveContinuous) layer.cornerCurve = kCACornerCurveContinuous;
     if (!layer.masksToBounds) layer.masksToBounds = YES;
 
-    CGAffineTransform follow = CGAffineTransformMakeTranslation(-square.bounds.size.width * (1 - scale) / 2, 0);
+    CGFloat over = square.bounds.size.width * (1 - scale) / 2;
+    CGAffineTransform follow = CGAffineTransformMakeTranslation(SGRRightToLeft(square) ? over : -over, 0);
     BOOL after = NO;
     for (UIView *sibling in square.superview.subviews) {
         if (sibling == square) {
@@ -180,25 +181,29 @@ static void retitle(UIView *tile) {
         objc_setAssociatedObject(tile, &kMineKey, mine, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     // 13pt: the reference's "DRIP" is 27px of cap height at 3px/pt.
-    UIFont *font = SGRFont(UIFontTextStyleFootnote, UIFontWeightSemibold, UIContentSizeCategoryLarge);
+    UIFont *font = SGRFont(UIFontTextStyleFootnote, UIFontWeightSemibold, UIContentSizeCategoryExtraExtraLarge);
     if (![mine.font isEqual:font]) mine.font = font;
     NSString *text = ((UILabel *)theirs).text;
     if (text ? ![mine.text isEqualToString:text] : mine.text != nil) mine.text = text;
     if (theirs.alpha != 0) theirs.alpha = 0;
     if (mine.superview != tile) [tile addSubview:mine];
 
-    CGFloat x = CGRectGetMinX([theirs convertRect:theirs.bounds toView:tile]);
-    CGFloat end = tile.bounds.size.width - kTrailing;
+    BOOL rtl = SGRRightToLeft(tile);
+    CGRect place = [theirs convertRect:theirs.bounds toView:tile];
+    // The two sides of the title, the one after the cover and the tile's far one: right to left they change places.
+    CGFloat x = rtl ? kTrailing : CGRectGetMinX(place);
+    CGFloat end = rtl ? CGRectGetMaxX(place) : tile.bounds.size.width - kTrailing;
     UIView *playing = SGRFindByIdentifier(tile, @"Shortcut.Card.Home.Content.playback", &kPlayingKey);
     if (playing && !playing.hidden) {
         CGAffineTransform was = playing.transform;
         playing.transform = CGAffineTransformIdentity;
         CGRect base = [playing.superview convertRect:playing.frame toView:tile];
         // Laid out by Spotify: after the title, with a size. Before that it sits at the row's origin.
-        if (base.size.width > 0 && CGRectGetMinX(base) > x) {
-            CGAffineTransform moved = CGAffineTransformMakeTranslation(end - CGRectGetMaxX(base), 0);
+        if (base.size.width > 0 && (rtl ? CGRectGetMaxX(base) < end : CGRectGetMinX(base) > x)) {
+            CGAffineTransform moved = CGAffineTransformMakeTranslation(rtl ? x - CGRectGetMinX(base) : end - CGRectGetMaxX(base), 0);
             playing.transform = CGAffineTransformEqualToTransform(was, moved) ? was : moved;
-            end = CGRectGetMinX(base) + moved.tx - SGRGrid;
+            if (rtl) x += base.size.width + SGRGrid;
+            else end = CGRectGetMinX(base) + moved.tx - SGRGrid;
         } else {
             playing.transform = was;
         }

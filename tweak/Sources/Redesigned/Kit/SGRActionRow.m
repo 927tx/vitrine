@@ -53,7 +53,7 @@ static UIFont *capsuleFont(void) {
     static UIContentSizeCategory madeFor;
     UIContentSizeCategory category = UIApplication.sharedApplication.preferredContentSizeCategory;
     if (!font || ![category isEqualToString:madeFor]) {
-        font = SGRFont(UIFontTextStyleSubheadline, UIFontWeightSemibold, UIContentSizeCategoryLarge);
+        font = SGRFont(UIFontTextStyleSubheadline, UIFontWeightSemibold, UIContentSizeCategoryExtraExtraExtraLarge);
         madeFor = category;
     }
     return font;
@@ -78,6 +78,9 @@ static UIFont *capsuleFont(void) {
 
     _title = [UILabel new];
     _title.userInteractionEnabled = NO;
+    // A long word ("Shuffle Play" in some languages) in a row of four buttons.
+    _title.adjustsFontSizeToFitWidth = YES;
+    _title.minimumScaleFactor = 0.75;
     [self addSubview:_title];
 
     self.isAccessibilityElement = YES;
@@ -120,6 +123,16 @@ static UIFont *capsuleFont(void) {
     CGSize text = _title.bounds.size;
     CGFloat start = spare + [self sgr_wordStart];
     _title.frame = CGRectMake(start, round((bounds.size.height - text.height) / 2), MAX(0, bounds.size.width - kCapsuleTrail - start), text.height);
+    // A word too long even for its smallest size is left to VoiceOver, and the glyph stands alone.
+    BOOL fits = !_glyph.image || _title.frame.size.width >= floor(text.width * _title.minimumScaleFactor);
+    _title.hidden = !fits;
+    if (!fits) _glyph.center = CGPointMake(CGRectGetMidX(bounds), _glyph.center.y);
+    if (self.effectiveUserInterfaceLayoutDirection != UIUserInterfaceLayoutDirectionRightToLeft) return;
+    for (UIView *part in @[_glyph, _title]) {
+        CGRect frame = part.frame;
+        frame.origin.x = bounds.size.width - CGRectGetMaxX(frame);
+        part.frame = frame;
+    }
 }
 
 - (void)feedFrom:(UIView *)source {
@@ -195,7 +208,7 @@ static UIFont *capsuleFont(void) {
 
 void SGRKeepFlatCircle(UIView *button, BOOL on) {
     static char kCircleKey, kOnKey;
-    CGFloat side = SGRGlassCircleSize;
+    CGFloat side = SGRActionHeight;
     UIView *circle = objc_getAssociatedObject(button, &kCircleKey);
     if (!circle) {
         circle = [[UIView alloc] initWithFrame:CGRectMake(0, 0, side, side)];
@@ -211,7 +224,7 @@ void SGRKeepFlatCircle(UIView *button, BOOL on) {
         // so the white glyph stays past 3:1 even on the lighter circle.
         circle.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
             BOOL high = traits.accessibilityContrast == UIAccessibilityContrastHigh;
-            return [UIColor colorWithWhite:1 alpha:on ? (high ? 0.4 : 0.3) : (high ? 0.2 : 0.12)];
+            return [UIColor colorWithWhite:1 alpha:on ? (high ? 0.4 : 0.3) : (high ? 0.24 : 0.16)];
         }];
     }
     circle.center = CGPointMake(CGRectGetMidX(button.bounds), CGRectGetMidY(button.bounds));
@@ -584,7 +597,12 @@ void SGRPinnedMoreSpend(void) {
 @end
 
 void SGRPinnedMoreNoteTap(UIView *button) {
-    if (![button isKindOfClass:SGRMirrorButton.class]) return;
+    if (![button isKindOfClass:SGRMirrorButton.class]) {
+        // A song's ⋯: the page last noted would put its own rows (Sort, Mix, Translate) in the song's menu.
+        sg_morePage = nil;
+        sg_moreButton = nil;
+        return;
+    }
     sg_morePage = button.superview;
     sg_moreButton = (SGRMirrorButton *)button;
     sg_moreTappedAt = CACurrentMediaTime();
@@ -616,6 +634,19 @@ static BOOL inSheet(UIView *page) {
 // it, over the screen below, until the page was gone and took it along.
 static const CGFloat kCornerGap = 8;
 
+static BOOL openDuo(UIWindow *window) {
+    return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone && SGRWideBothWays(window.bounds.size);
+}
+
+// An iPhone Duo open and upright has its navigation bar 14pt under the safe area's top, with 48pt circles at the bar's
+// top (9.2.10, 27.1 simulator, 2026-12-24). In the window; 0 without a bar.
+static CGFloat besideBack(UIView *page) {
+    UIResponder *r = page;
+    while (r && !([r isKindOfClass:UIViewController.class] && ((UIViewController *)r).navigationController)) r = r.nextResponder;
+    UINavigationBar *bar = ((UIViewController *)r).navigationController.navigationBar;
+    return bar.window ? [bar convertPoint:CGPointMake(0, (48 - SGRGlassCircleSize) / 2) toView:nil].y : 0;
+}
+
 static void placeInCorner(UIView *page, UIView *button, BOOL leading, NSUInteger slot) {
     UIWindow *window = page.window;
     UIView *space = window ?: page;
@@ -623,8 +654,15 @@ static void placeInCorner(UIView *page, UIView *button, BOOL leading, NSUInteger
     CGFloat step = (side + kCornerGap) * slot;
     BOOL sideways = SGRSideways(page);
     CGFloat edge = sideways ? SGRSidewaysCornerSide(page) : kCornerSide;
-    CGFloat x = leading ? edge + step : page.bounds.size.width - edge - side - step;
-    CGFloat y = sideways ? SGRSidewaysCornerTop : space.safeAreaInsets.top;
+    // Clear of an iPhone Duo's side with the clock, the back button and the tabs. Nothing is kept free at the top there.
+    UIEdgeInsets sides = sideways ? UIEdgeInsetsZero : inSheet(page) ? page.safeAreaInsets : SGRSideInsets(page);
+    BOOL oneSided = fabs(sides.left - sides.right) >= 1;
+    // Right to left the back button is at the right, so ⋯ is at the left.
+    BOOL back = leading;
+    if (page.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft) leading = !leading;
+    CGFloat x = leading ? sides.left + edge + step : page.bounds.size.width - sides.right - edge - side - step;
+    CGFloat y = sideways ? SGRSidewaysCornerTop : MAX(space.safeAreaInsets.top, oneSided ? kCornerSide : 0);
+    if (!oneSided && openDuo(window)) y = MAX(y, besideBack(page));
     if (window) {
         // A page a sheet is being presented over, or has just been dismissed from, is moved down and scaled by UIKit
         // for the length of the transition (the presenting view at {16, 47}, then back at {0, 0} with the pinned
@@ -635,7 +673,7 @@ static void placeInCorner(UIView *page, UIView *button, BOOL leading, NSUInteger
         BOOL displaced = SGBelowiOS26() && CGRectGetMinY(inWindow) > 1 && fabs(inWindow.size.width - page.bounds.size.width) > 0.5;
         if (!displaced) y = [page convertPoint:CGPointMake(0, y) fromView:nil].y;
         // An iPad's page column starts below the status bar: centred in the navigation bar, as Spotify's back button is.
-        BOOL settingsBack = leading && SGBelowiOS26() && [page.nextResponder isKindOfClass:SGPage.class];
+        BOOL settingsBack = back && SGBelowiOS26() && [page.nextResponder isKindOfClass:SGPage.class];
         if (y < 0 && !settingsBack) y = MAX(0, (page.safeAreaInsets.top - side) / 2);
     }
     // A page in a sheet (the Add songs sheet's Find) has no status bar over it: its bar is the sheet's own row,

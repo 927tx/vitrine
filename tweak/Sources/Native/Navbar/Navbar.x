@@ -16,6 +16,7 @@
 #import "Core/SGCore.h"
 #import "Navbar.h"
 #import "Shared/Gestures/TapActions.h"
+#import "Shared/Haptics/Haptics.h"
 #import "Shared/Navigation/BarTabs.h"
 #import "Shared/Navigation/Links.h"
 #import "Shared/Navigation/StartPage.h"
@@ -115,10 +116,15 @@ static UIView *iconView(NSDictionary *entry) {
     self.alpha = highlighted ? 0.5 : 1;
 }
 
-// A tap the mod sends itself (forwardTap) comes with no event, and is no first of two.
+// A tap the mod sends itself (forwardTap) comes with no event, and is no first of two. The native bar never lights a tab
+// of the mod's own, so each finger's tap on one opens its page and is felt.
 - (void)tapped:(id)sender event:(UIEvent *)event {
-    if (event && SGTapWaits(SGBarTabID(self), ^{ [self open]; }, nil)) return;
-    [self open];
+    void (^open)(void) = ^{
+        [self open];
+        if (event) SGPlayTabFeedback();
+    };
+    if (event && SGTapWaits(SGBarTabID(self), open, nil)) return;
+    open();
 }
 
 - (void)open {
@@ -262,7 +268,7 @@ void SGComposeTabBar(UIView *tabBar) {
 // up for the slot than the deepest of these views sits in one.
 static NSUInteger sg_slotDepth;
 static CGFloat slotCentreX(UIView *view);
-static void centreContents(UIView *item) {
+void SGCentreTab(UIView *item) {
     SGForEachView(item, ^(UIView *v) {
         if (![v isKindOfClass:%c(SPTEncoreIconView)] && ![v isKindOfClass:%c(SPTEncoreLabel)]) return;
         NSUInteger depth = 1;
@@ -275,6 +281,8 @@ static void centreContents(UIView *item) {
 
 // Equal slots across the bar, in the order composed above, the split tabs' after a gap. The frames go on
 // after the stack's own pass, so Spotify's own widths never decide whether a fifth item fits.
+// The stack fills the bar, so its slots start at its own zero. Never convert from the bar here: when the iPad's
+// player opens beside the page, this pass runs with the new widths and the old positions, and none follows.
 static void placeRow(UIStackView *stack) {
     NSArray<UIView *> *order = objc_getAssociatedObject(stack, &kOrderKey);
     UIView *bar = sg_navbarRoot;
@@ -284,12 +292,10 @@ static void placeRow(UIStackView *stack) {
     CGFloat height = stack.bounds.size.height;
     NSUInteger firstApart = order.count - sg_apartCount;
     [order enumerateObjectsUsingBlock:^(UIView *item, NSUInteger i, BOOL *stop) {
-        CGFloat left = i * width + (i >= firstApart ? gap : 0);
-        CGFloat x = [bar convertPoint:CGPointMake(left, 0) toView:stack].x;
-        CGRect frame = CGRectMake(x, 0, width, height);
+        CGRect frame = CGRectMake(i * width + (i >= firstApart ? gap : 0), 0, width, height);
         if (!CGAffineTransformIsIdentity(item.transform)) item.transform = CGAffineTransformIdentity;
         if (!CGRectEqualToRect(item.frame, frame)) item.frame = frame;
-        centreContents(item);
+        SGCentreTab(item);
     }];
 }
 

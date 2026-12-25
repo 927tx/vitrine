@@ -3,6 +3,7 @@
 // the words are filler. Exits non-zero on the first wrong answer.
 #import <UIKit/UIKit.h>
 #import "Shared/LyricsSources/LyricsSources.h"
+#import "Settings/SGModPage.h"
 
 NSString *SGL(NSString *english) { return english; }
 
@@ -28,11 +29,15 @@ void SGLyricsGetJSONReply(NSURL *url, NSDictionary *headers, void (^done)(id roo
     sg_headers = headers;
     done(sg_body, sg_reply);
 }
+static int sg_unclear;
+void SGLyricsNoteRefusal(NSString *source) { sg_unclear++; }
 void SGLyricsNoteReply(NSURLResponse *response, NSError *error) { if (error) sg_lost++; }
 NSArray<NSString *> *SGLyricsOrder(void) { return @[]; }
 void SGLyricsSetOrder(NSArray<NSString *> *keys) {}
 SGModRow *SGStatActionRow(NSString *t, NSString *s, NSString *(^v)(void), void (^a)(void)) { return nil; }
+SGModRow *SGWithStyle(SGModRow *row, SGActionStyle style) { return row; }
 UIViewController *SGTopController(void) { return nil; }
+void SGPresentDark(UIViewController *controller) {}
 static NSString *sg_language;   // the Lyrics page's translation language, nil for Any
 NSString *SGLyricsTranslationLanguage(void) { return sg_language; }
 
@@ -182,6 +187,12 @@ int main(void) {
         sg_body = nil;
         CHECK(!ask(@"0123456789abcdefghijkB") && !ask(@"0123456789abcdefghijkB") && sg_sent == 2);
 
+        CHECK(sg_unclear == 0);
+        // A bad request is not asked again, and each time not taken for "no lyrics".
+        sg_reply = reply(400, @{});
+        CHECK(!ask(@"0123456789abcdefghijkF") && !ask(@"0123456789abcdefghijkF") && sg_sent == 3 && sg_unclear == 1);
+        sg_sent--;
+
         // A 429 is waited out, each skip counted as lost; then asked again.
         sg_reply = reply(429, @{@"Retry-After": @"1"});
         CHECK(!ask(@"0123456789abcdefghijkC") && sg_sent == 3);
@@ -194,7 +205,12 @@ int main(void) {
         sg_reply = reply(401, @{});
         sg_body = @{@"Body": @{@"error": @"origin_not_allowed"}};
         CHECK(!ask(@"0123456789abcdefghijkD") && sg_sent == 5);
-        CHECK(!ask(@"0123456789abcdefghijkE") && sg_sent == 5 && sg_lost == 1);
+        CHECK(!ask(@"0123456789abcdefghijkE") && sg_sent == 5 && sg_lost == 1 && SGSpicyLyricsRefused());
+        // Every answer kept is forgotten at once, for another translation language.
+        SGSpicyLyricsForget(@"0123456789abcdefghijkB");
+        CHECK(ask(@"0123456789abcdefghijkA") && sg_sent == 5);
+        SGSpicyLyricsForget(nil);
+        CHECK(!ask(@"0123456789abcdefghijkA"));
         puts("spicy lyrics: all checks passed");
     }
     return 0;

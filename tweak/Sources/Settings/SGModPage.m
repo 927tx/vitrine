@@ -35,6 +35,20 @@ SGModRow *SGHideRow(NSString *title, NSString *subtitle, NSString *key) {
 SGModRow *SGShownRow(NSString *title, NSString *subtitle, NSString *hideKey) {
     SGModRow *row = SGHideRow(title, subtitle, hideKey);
     row.inverted = YES;
+    row.searchTerms = @[@"Hide"];   // "hide shuffle" finds Shuffle
+    return row;
+}
+
+SGModRow *SGHiddenAtFirstRow(NSString *title, NSString *subtitle, NSString *hideKey) {
+    SGModRow *row = SGShownRow(title, subtitle, hideKey);
+    row.defaultOn = YES;
+    return row;
+}
+
+SGModRow *SGFormerly(SGModRow *row, NSString *name) {
+    // A page's old name is a result of its own: search terms would make the page read as a choice.
+    if (row.page && !row.searchTerms) row.searchAliases = [row.searchAliases ?: @[] arrayByAddingObject:name];
+    else row.searchTerms = [row.searchTerms ?: @[] arrayByAddingObject:name];
     return row;
 }
 
@@ -56,6 +70,14 @@ SGModRow *SGKillRow(NSString *title, NSString *key) {
     return row;
 }
 
+// The kill row the other way round: on while Spotify's own value stands, off while the flag is forced off.
+SGModRow *SGShownFlagRow(NSString *title, NSString *key) {
+    SGModRow *row = SGKillRow(title, key);
+    row.inverted = YES;
+    row.searchTerms = @[@"Hide"];
+    return row;
+}
+
 SGModRow *SGStatRow(NSString *title, NSString *(^value)(void)) {
     SGModRow *row = [SGModRow new];
     row.title = title;
@@ -69,6 +91,15 @@ SGModRow *SGActionRow(NSString *title, NSString *subtitle, void (^action)(void))
     row.subtitle = subtitle;
     row.action = action;
     return row;
+}
+
+SGModRow *SGWithStyle(SGModRow *row, SGActionStyle style) {
+    row.actionStyle = style;
+    return row;
+}
+
+SGModRow *SGEraseRow(NSString *title, NSString *subtitle, void (^action)(void)) {
+    return SGWithStyle(SGActionRow(title, subtitle, action), SGActionStyleErase);
 }
 
 // Red, with a warning symbol. SGFillCell tints the title and the symbol; the cell below takes the
@@ -91,111 +122,6 @@ SGModRow *SGPageRow(NSString *title, UIViewController *(^page)(void)) {
 SGModRow *SGIndexedPageRow(NSString *title, UIViewController *(^page)(void)) {
     SGModRow *row = SGPageRow(title, page);
     row.searchChildren = YES;
-    return row;
-}
-
-// The list a choice row opens: the names it was given, each over its note where it has one, a green
-// checkmark against the one set. Picking one writes the index, tells the row, and goes back, where the row
-// it came from reads the new name out and the page it sits on rebuilds around it.
-@interface SGChoicePage : SGPage
-- (instancetype)initWithTitle:(NSString *)title key:(NSString *)key choices:(NSArray<NSString *> *)choices notes:(NSArray<NSString *> *)notes
-                       footer:(NSString *)footer fallback:(NSInteger)fallback chosen:(void (^)(NSInteger index))chosen;
-@property (nonatomic) BOOL needsRestart;
-@property (nonatomic, copy) void (^willChange)(void);
-@end
-
-@implementation SGChoicePage {
-    NSString *_key;
-    NSArray<NSString *> *_choices, *_notes;
-    NSInteger _fallback;
-    void (^_chosen)(NSInteger index);
-    UIView *_footer;
-}
-
-- (instancetype)initWithTitle:(NSString *)title key:(NSString *)key choices:(NSArray<NSString *> *)choices notes:(NSArray<NSString *> *)notes
-                       footer:(NSString *)footer fallback:(NSInteger)fallback chosen:(void (^)(NSInteger index))chosen {
-    if (!(self = [super initWithStyle:UITableViewStyleInsetGrouped])) return nil;
-    self.title = SGL(title);
-    _key = key;
-    _choices = choices;
-    _notes = notes;
-    _fallback = fallback;
-    _chosen = chosen;
-    _footer = footer ? SGNote(footer) : nil;
-    return self;
-}
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.tableView.tableFooterView = _footer;
-}
-
-- (void)viewWillLayoutSubviews {
-    [super viewWillLayoutSubviews];
-    if (_footer) SGFitNote(self.tableView, _footer, 16, 24);
-}
-
-
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    SGInsetForBars(self.tableView);
-}
-
-- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
-    return (NSInteger)_choices.count;
-}
-
-- (CGFloat)tableView:(UITableView *)table heightForHeaderInSection:(NSInteger)section {
-    return CGFLOAT_MIN;
-}
-
-- (CGFloat)tableView:(UITableView *)table heightForFooterInSection:(NSInteger)section {
-    return CGFLOAT_MIN;
-}
-
-- (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
-    UITableViewCell *cell = SGDequeueCell(table, @"choice");
-    NSUInteger index = (NSUInteger)path.row;
-    SGFillCell(cell, SGL(_choices[index]), index < _notes.count ? SGL(_notes[index]) : nil, nil, nil);
-    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-    // VoiceOver reads the checkmark as Selected; a reused cell is set on every row.
-    SGCheckCell(cell, path.row == SGInt(_key, _fallback), SGGreen());
-    return cell;
-}
-
-- (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)path {
-    [table deselectRowAtIndexPath:path animated:NO];
-    NSString *key = _key;
-    NSInteger fallback = _fallback;
-    if (self.needsRestart) SGRestartWillChange(key, ^id { return @(SGInt(key, fallback)); });
-    if (self.willChange) self.willChange();
-    SGSetInt(_key, path.row);
-    if (_chosen) _chosen(path.row);
-    [table reloadData];
-    [self.navigationController popViewControllerAnimated:YES];
-}
-
-@end
-
-// No key on the row: the key lives in the blocks, so the page draws the row as the link it is
-// rather than as a switch. The notes and the callback are read off the row when its list opens, so they
-// can be set after this returns.
-SGModRow *SGChoiceRow(NSString *title, NSString *subtitle, NSString *key, NSArray<NSString *> *choices, NSInteger fallback) {
-    SGModRow *row = [SGModRow new];
-    row.title = title;
-    row.subtitle = subtitle;
-    row.searchTerms = choices;
-    row.value = ^NSString *{
-        NSInteger index = SGInt(key, fallback);
-        return index >= 0 && index < (NSInteger)choices.count ? choices[(NSUInteger)index] : choices.firstObject;
-    };
-    __weak SGModRow *weakRow = row;
-    row.page = ^UIViewController *{
-        SGChoicePage *page = [[SGChoicePage alloc] initWithTitle:title key:key choices:choices notes:weakRow.choiceNotes footer:weakRow.choiceFooter fallback:fallback chosen:weakRow.chosen];
-        page.needsRestart = weakRow.needsRestart;
-        page.willChange = weakRow.willChange;
-        return page;
-    };
     return row;
 }
 
@@ -232,27 +158,55 @@ SGModRow *SGMenuRow(NSString *title, NSArray<NSString *> *choices, NSString *(^v
     return row;
 }
 
+static NSString *pickedName(NSArray<NSString *> *choices, NSString *key, NSInteger fallback) {
+    NSInteger index = SGInt(key, fallback);
+    return index >= 0 && index < (NSInteger)choices.count ? choices[(NSUInteger)index] : choices.firstObject;
+}
+
+SGModRow *SGPickRow(NSString *title, NSString *subtitle, NSString *key, NSArray<NSString *> *choices, NSInteger fallback) {
+    SGModRow *row = SGMenuRow(title, choices, ^NSString *{ return pickedName(choices, key, fallback); }, nil);
+    row.subtitle = subtitle;
+    row.menuKey = key;
+    row.menuFallback = fallback;
+    return row;
+}
+
 #pragma mark - the color sheet
 
 // Holds the picker's callback for as long as the sheet is up: the checkmark is the one way a color is stored.
-@interface SGColorSheet : NSObject
+// The sheet itself is held too, until it is closed: iOS dismisses it while the eyedropper is out, keeps no hold on it, and
+// presents it again after, which throws once it is gone.
+@interface SGColorSheet : NSObject <UIAdaptivePresentationControllerDelegate>
+@property (nonatomic, strong) UINavigationController *nav;
 @property (nonatomic, weak) UIColorPickerViewController *picker;
 @property (nonatomic, copy) void (^picked)(NSInteger rgb);
 @end
 
+static SGColorSheet *sg_colorSheet;
+
 @implementation SGColorSheet
+
+- (void)close {
+    [self.nav dismissViewControllerAnimated:YES completion:nil];
+    if (sg_colorSheet == self) sg_colorSheet = nil;
+}
+
+// Swiped down. The eyedropper's dismissal does not come here.
+- (void)presentationControllerDidDismiss:(UIPresentationController *)presentation {
+    if (sg_colorSheet == self) sg_colorSheet = nil;
+}
 
 - (void)confirm {
     CGFloat r = 0, g = 0, b = 0, a = 0;
     [self.picker.selectedColor getRed:&r green:&g blue:&b alpha:&a];
     NSInteger rgb = (lround(MIN(1, MAX(0, r)) * 255) << 16) | (lround(MIN(1, MAX(0, g)) * 255) << 8) | lround(MIN(1, MAX(0, b)) * 255);
     void (^picked)(NSInteger rgb) = self.picked;
-    [self.picker.navigationController dismissViewControllerAnimated:YES completion:nil];
+    [self close];
     if (picked) picked(rgb);
 }
 
 - (void)cancel {
-    [self.picker.navigationController dismissViewControllerAnimated:YES completion:nil];
+    [self close];
 }
 
 @end
@@ -274,20 +228,31 @@ void SGPickColor(NSString *title, NSInteger initial, void (^picked)(NSInteger rg
     SGColorSheet *sheet = [SGColorSheet new];
     sheet.picker = picker;
     sheet.picked = picked;
-    UIBarButtonItem *done = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"checkmark"] style:UIBarButtonItemStyleDone target:sheet action:@selector(confirm)];
+    // From iOS 26 on Spotify's white tint fills this button: the mark on it is black, not the same white.
+    UIImage *mark = [[UIImage systemImageNamed:@"checkmark"] imageWithTintColor:SGBelowiOS26() ? UIColor.whiteColor : UIColor.blackColor
+                                                                  renderingMode:UIImageRenderingModeAlwaysOriginal];
+    UIBarButtonItem *done = [[UIBarButtonItem alloc] initWithImage:mark style:UIBarButtonItemStyleDone target:sheet action:@selector(confirm)];
+    done.tintColor = UIColor.whiteColor;
     done.accessibilityLabel = SGL(@"Done");
+    done.tintColor = SGAccentMark();   // the white it inherits hides the checkmark
     picker.navigationItem.rightBarButtonItem = done;
     // Inside a navigation controller the picker drops its own close button, so the bar carries one.
     picker.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:sheet action:@selector(cancel)];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:picker];
     nav.modalPresentationStyle = UIModalPresentationPageSheet;
     SGPresentDark(nav);
-    objc_setAssociatedObject(nav, @selector(confirm), sheet, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    SGGlassSheet(nav);
+    // As tall as the picker: at full height the system draws a sheet solid.
+    nav.sheetPresentationController.detents = @[[UISheetPresentationControllerDetent customDetentWithIdentifier:@"color"
+        resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) { return MIN(620, context.maximumDetentValue); }]];
+    nav.presentationController.delegate = sheet;
+    sheet.nav = nav;
+    sg_colorSheet = sheet;
     [SGTopController() presentViewController:nav animated:YES completion:nil];
 }
 
 SGModRow *SGLinkRow(NSString *title, NSString *subtitle, NSString *url) {
-    return SGActionRow(title, subtitle, ^{ SGOpenURL(url); });
+    return SGWithStyle(SGActionRow(title, subtitle, ^{ SGOpenURL(url); }), SGActionStyleLeave);
 }
 
 // A value on the right and a tap: the Updates row reads its status out of About/Update.m every tick,
@@ -319,6 +284,11 @@ SGModRow *SGWithSymbol(SGModRow *row, NSString *symbol) {
     return row;
 }
 
+SGModRow *SGWithPartSymbol(SGModRow *row, NSString *symbol) {
+    row.showsSymbol = YES;
+    return SGWithSymbol(row, symbol);
+}
+
 SGModRow *SGWithTile(SGModRow *row, NSString *symbol, UIColor *color) {
     row.tint = color;
     return SGWithSymbol(row, symbol);
@@ -337,7 +307,6 @@ SGModRow *SGAppliesAtOnce(SGModRow *row) {
 // What a page row carrying a value shows on the right: the value, then the chevron, the same
 // distance apart as Spotify's own rows keep them.
 // A value never takes more than this much of the row, so a long one ends in "…" and leaves the title its room.
-static const CGFloat kValueMaxWidth = 170;
 
 // What a row's value reads, in the app language where it is a line of the table (a choice's name, "Off"); a
 // count or a name the user gave is no such line and reads as it is.
@@ -356,28 +325,28 @@ static NSString *stackedValue(SGModRow *row) {
     return row.subtitle.length ? [NSString stringWithFormat:@"%@\n%@", shownSubtitle(row), value] : value;
 }
 
-static UIView *valueAndChevron(NSString *text) {
-    UILabel *label = [UILabel new];
-    label.font = SGTitleFont();
-    label.textColor = SGGrey();
-    label.text = text;
-    label.lineBreakMode = NSLineBreakByTruncatingTail;
-    [label sizeToFit];
-    if (label.bounds.size.width > kValueMaxWidth) label.bounds = CGRectMake(0, 0, kValueMaxWidth, label.bounds.size.height);
-    UIImageView *chevron = SGChevronView();
-    CGFloat height = MAX(label.bounds.size.height, chevron.bounds.size.height);
-    UIView *box = [[UIView alloc] initWithFrame:CGRectMake(0, 0, label.bounds.size.width + 6 + chevron.bounds.size.width, height)];
-    label.center = CGPointMake(label.bounds.size.width / 2, height / 2);
-    chevron.center = CGPointMake(box.bounds.size.width - chevron.bounds.size.width / 2, height / 2);
-    [box addSubview:label];
-    [box addSubview:chevron];
-    return box;
+static UIView *endOf(UITableViewCell *cell) {
+    return SGEndWithoutInfo(cell.accessoryView);
 }
 
-// "New" at 11pt semibold on the accent, 6pt across and 2pt up and down.
+// A row whose value stands before a chevron: a page, or an editor.
+static BOOL opensWithValue(SGModRow *row) {
+    return row.value && !row.menu && (row.page || (row.action && row.actionStyle == SGActionStyleEdit));
+}
+
+static UIColor *titleColor(SGModRow *row) {
+    if (row.color || !row.action || row.page || row.checked) return row.color;
+    switch (row.actionStyle) {
+        case SGActionStyleDo: case SGActionStyleLeave: return SGAccentMark();
+        case SGActionStyleErase: return SGRed();
+        default: return nil;
+    }
+}
+
+// "New" on the accent, in the subtitles' size, 6pt across and 2pt up and down.
 static UIImage *newCapsule(void) {
     NSString *text = SGL(@"New");
-    NSDictionary *look = @{NSFontAttributeName: [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold], NSForegroundColorAttributeName: SGOnAccent()};
+    NSDictionary *look = @{NSFontAttributeName: [UIFont systemFontOfSize:SGSubtitleFont().pointSize weight:UIFontWeightSemibold], NSForegroundColorAttributeName: SGOnAccent()};
     CGSize size = [text sizeWithAttributes:look];
     CGRect box = CGRectMake(0, 0, ceil(size.width) + 12, ceil(size.height) + 4);
     return [[[UIGraphicsImageRenderer alloc] initWithSize:box.size] imageWithActions:^(UIGraphicsImageRendererContext *context) {
@@ -398,6 +367,7 @@ static NSAttributedString *titleWithCapsule(SGModRow *row, UITableView *table, B
     NSMutableAttributedString *title = [[NSMutableAttributedString alloc] initWithString:[SGL(row.title) stringByAppendingString:@" "]];
     [title appendAttributedString:[NSAttributedString attributedStringWithAttachment:capsule]];
     [title addAttribute:NSFontAttributeName value:font range:NSMakeRange(0, title.length)];
+    if (SGAccessibilityTextSize()) return title;   // there it wraps
     CGFloat card = table.bounds.size.width - table.layoutMargins.left - table.layoutMargins.right;
     return (tile ? SGTileRowInset : 16) + ceil(title.size.width) + 16 + accessory.bounds.size.width + 16 <= card ? title : nil;
 }
@@ -406,11 +376,7 @@ static NSAttributedString *titleWithCapsule(SGModRow *row, UITableView *table, B
 // when it has one, rounded like the cards and edged with a hairline so a dark color still shows on them.
 // The swatch is drawn into an image, past the accent hooks on layer backgrounds (see SGColorRGB).
 static UIView *valueView(SGModRow *row) {
-    UILabel *label = [UILabel new];
-    label.font = SGTitleFont();
-    label.textColor = SGGrey();
-    label.text = shownValue(row);
-    [label sizeToFit];
+    UILabel *label = SGValueLabel(shownValue(row));
     if (!row.swatch) return label;
     CGFloat side = 16, height = MAX(side, label.bounds.size.height);
     UIColor *fill = row.swatch();
@@ -518,7 +484,7 @@ static const CGFloat kSliderTop = 12, kSliderGap = 6, kSliderHeight = 28, kSlide
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)identifier {
     if (!(self = [super initWithStyle:style reuseIdentifier:identifier])) return nil;
     self.selectionStyle = UITableViewCellSelectionStyleNone;
-    self.separatorInset = UIEdgeInsetsMake(0, 16, 0, 0);   // from the text, on the widest iPhones too
+    SGSeparatorFrom(self, 16);   // from the text, on the widest iPhones too
     _title = [UILabel new];
     _title.textColor = UIColor.whiteColor;
     _title.isAccessibilityElement = NO;
@@ -554,7 +520,7 @@ static const CGFloat kSliderTop = 12, kSliderGap = 6, kSliderHeight = 28, kSlide
     _title.text = SGL(row.title);
     _subtitle.text = shownSubtitle(row);
     _subtitle.hidden = !row.subtitle;
-    _slider.minimumTrackTintColor = SGGreen();
+    _slider.minimumTrackTintColor = SGAccentFill();
     _slider.minimumValue = (float)row.minimum;
     _slider.maximumValue = (float)row.maximum;
     _slider.spokenStep = (float)(count > 0 && count <= 40 ? row.step : snapped(row, row.minimum + (row.maximum - row.minimum) / 20) - row.minimum);
@@ -631,8 +597,8 @@ static const CGFloat kSliderTop = 12, kSliderGap = 6, kSliderHeight = 28, kSlide
     UIColor *_lastSwatchColor;
 }
 
-static const CGFloat kSegmentTop = 11, kSegmentSubGap = 3, kSegmentGap = 9, kSegmentHeight = 32, kSegmentBottom = 11;
-static const CGFloat kColorDotSize = 22, kTarget = 44;   // what the dot and the ⓘ answer a touch in
+static const CGFloat kSegmentTop = 11, kSegmentSubGap = 3, kSegmentGap = 9, kSegmentBottom = 11;
+static const CGFloat kColorDotSize = 22, kTarget = 44;   // what the dot answers a touch in
 
 // Drawn past the accent hooks on layer backgrounds (see SGColorRGB).
 static UIImage *colorDotImage(UIColor *fill, CGFloat side) {
@@ -661,12 +627,15 @@ static UIImage *colorDotImage(UIColor *fill, CGFloat side) {
     if (row.subtitle.length > 0) {
         subH = kSegmentSubGap + SGSliderTextHeight(@"", shownSubtitle(row), contentWidth);
     }
-    return kSegmentTop + titleH + subH + kSegmentGap + kSegmentHeight + kSegmentBottom;
+    NSMutableArray<NSString *> *titles = [NSMutableArray array];
+    for (NSString *segment in row.segments) [titles addObject:SGL(segment)];
+    return kSegmentTop + titleH + subH + kSegmentGap + SGSegmentsHeight(titles, contentWidth) + kSegmentBottom;
 }
 
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)identifier {
     if (!(self = [super initWithStyle:style reuseIdentifier:identifier])) return nil;
     self.selectionStyle = UITableViewCellSelectionStyleNone;
+    SGSeparatorFrom(self, 16);
 
     _title = [UILabel new];
     _title.textColor = UIColor.whiteColor;
@@ -766,7 +735,7 @@ static UIImage *colorDotImage(UIColor *fill, CGFloat side) {
     }
 
     y += kSegmentGap;
-    _segmentedControl.frame = CGRectMake(side, y, contentWidth, kSegmentHeight);
+    _segmentedControl.frame = CGRectMake(side, y, contentWidth, SGFitSegments(_segmentedControl, contentWidth));
 }
 
 - (void)segmentChanged {
@@ -798,13 +767,10 @@ static UIImage *colorDotImage(UIColor *fill, CGFloat side) {
 }
 @end
 
-// A row's thumbnail, in the proportions of a phone's page and small enough for a row of one line.
-static const CGSize kThumbnail = {34, 46};
+// A drawing of the player's part a row is about, a little over the 13 pt title, and the column it is centered in.
+static const CGFloat kPartSymbol = 15, kPartSymbolBox = 22;
 
 #pragma mark - rows waiting on a switch
-
-// What a disabled control fades to, about the strength of the system's tertiary label.
-static const CGFloat kWaitingAlpha = 0.4;
 
 static NSArray<UIView *> *controlsIn(UITableViewCell *cell) {
     NSMutableArray<UIView *> *views = [NSMutableArray arrayWithArray:cell.contentView.subviews];
@@ -817,16 +783,28 @@ static NSArray<UIView *> *controlsIn(UITableViewCell *cell) {
     }]];
 }
 
+// The whole row, its value and chevron with it. The gray lines go white first, or they would be the dimmer for it.
+static void showDim(UITableViewCell *cell, BOOL dim) {
+    if (dim && [cell.contentConfiguration isKindOfClass:UIListContentConfiguration.class]) {
+        UIListContentConfiguration *content = (UIListContentConfiguration *)cell.contentConfiguration;
+        content.secondaryTextProperties.color = UIColor.whiteColor;
+        cell.contentConfiguration = content;   // before the fade: a new content view starts bright
+    }
+    cell.contentView.alpha = dim ? SGWaitingAlpha : 1;
+    SGSetEndAlpha(cell, dim ? SGWaitingAlpha : 1);
+}
+
 // A row waiting on a switch reads dimmed, the way a control that is off does, and its own switch, slider or
 // button takes no touch, so a tap lands on the row and nudges the switch it waits on instead (-nudgeAt:).
 static void showWaiting(UITableViewCell *cell, BOOL waiting, NSString *switchTitle) {
-    cell.contentView.alpha = waiting ? kWaitingAlpha : 1;
-    cell.accessoryView.alpha = waiting ? kWaitingAlpha : 1;
+    showDim(cell, waiting);
     cell.accessibilityHint = waiting && switchTitle ? [NSString stringWithFormat:SGL(@"Turn on %@ first."), SGL(switchTitle)] : nil;
     if (!waiting) return;
     for (UIControl *control in controlsIn(cell)) {
-        control.enabled = NO;
         control.userInteractionEnabled = NO;
+        // A button's own disabled gray on top of the row's fade would leave a menu's value far dimmer than its title.
+        if ([control isKindOfClass:UIButton.class]) control.accessibilityTraits |= UIAccessibilityTraitNotEnabled;
+        else control.enabled = NO;
     }
 }
 
@@ -899,7 +877,28 @@ static void markRestartRows(NSArray<SGModSection *> *sections, BOOL page) {
 
 - (NSArray<SGModSection *> *)settingsSections { return _sections; }
 
-- (void)replaceSettingsSections:(NSArray<SGModSection *> *)sections {
+- (void)replaceSettingsSections:(NSArray<SGModSection *> *)sections { [self replaceSettingsSections:sections keeping:0]; }
+
+- (void)replaceSettingsSections:(NSArray<SGModSection *> *)sections keeping:(NSUInteger)kept {
+    UITableView *table = self.tableView;
+    // Nothing is in use on a page that is not on screen yet.
+    if (!kept || !self.viewIfLoaded.window) {
+        [self takeSections:sections];
+        [table reloadData];
+    } else {
+        // The new sections are taken inside the update: the table may first count the old ones there.
+        [UIView performWithoutAnimation:^{
+            [table performBatchUpdates:^{
+                [table deleteSections:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(kept, self->_sections.count - kept)] withRowAnimation:UITableViewRowAnimationNone];
+                [table insertSections:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(kept, sections.count - kept)] withRowAnimation:UITableViewRowAnimationNone];
+                [self takeSections:sections];
+            } completion:nil];
+        }];
+    }
+    if (self.viewIfLoaded.window) [self startTicker];   // the settings back after a search may be the first rows that tick
+}
+
+- (void)takeSections:(NSArray<SGModSection *> *)sections {
     _sections = [sections copy];
     _shown = [self rowsToShow];
     _nudgeAfterScroll = nil;
@@ -909,8 +908,6 @@ static void markRestartRows(NSArray<SGModSection *> *sections, BOOL page) {
         _live |= row.value || row.visible || row.number || row.segments.count > 0;
         _hasVisiblePredicates |= (row.visible != nil);
     }
-    [self.tableView reloadData];
-    if (self.viewIfLoaded.window) [self startTicker];   // the settings back after a search may be the first rows that tick
 }
 
 - (void)showSearchFocus {
@@ -932,7 +929,7 @@ static void markRestartRows(NSArray<SGModSection *> *sections, BOOL page) {
     if (!cell) return;
     // Do not invoke didSelectRow or change a setting. A transient overlay points out the actual row.
     UIView *mark = [[UIView alloc] initWithFrame:cell.bounds];
-    mark.backgroundColor = [SGGreen() colorWithAlphaComponent:0.14];
+    mark.backgroundColor = [SGAccentMark() colorWithAlphaComponent:0.14];
     mark.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     mark.userInteractionEnabled = NO;
     [cell addSubview:mark];   // over the value and the chevron too
@@ -965,11 +962,12 @@ static void markRestartRows(NSArray<SGModSection *> *sections, BOOL page) {
 // they come back with its first row, so the whole section is faded rather than its rows. Answers whether
 // anything moved; `done` runs once it has, and only then.
 - (BOOL)showRowsThen:(void (^)(void))done {
-    return [self showRows:YES then:done];
+    return [self showRows:YES waiting:nil then:done];
 }
 
-// The same, scrolling only when `scroll`: rows that come by themselves do not move the page under the eye.
-- (BOOL)showRows:(BOOL)scroll then:(void (^)(void))done {
+// The same, scrolling only when `scroll`: rows that come by themselves do not move the page under the eye. The rows of
+// `waiting` that stay fade to their new state in the same update.
+- (BOOL)showRows:(BOOL)scroll waiting:(NSArray<NSIndexPath *> *)waiting then:(void (^)(void))done {
     NSArray<NSArray<SGModRow *> *> *next = [self rowsToShow];
     if ([next isEqualToArray:_shown]) return NO;
     NSMutableArray<NSIndexPath *> *gone = [NSMutableArray array], *coming = [NSMutableArray array];
@@ -996,6 +994,8 @@ static void markRestartRows(NSArray<SGModSection *> *sections, BOOL page) {
         self->_shown = next;
         // A section is reloaded whole, or its rows moved, never both in one batch.
         [table reloadSections:flipped withRowAnimation:UITableViewRowAnimationFade];
+        NSPredicate *stays = [NSPredicate predicateWithBlock:^BOOL(NSIndexPath *path, NSDictionary *bindings) { return ![gone containsObject:path]; }];
+        [table reloadRowsAtIndexPaths:[[waiting ?: @[] filteredArrayUsingPredicate:stays] filteredArrayUsingPredicate:notFlipped] withRowAnimation:UITableViewRowAnimationFade];
         [table deleteRowsAtIndexPaths:[gone filteredArrayUsingPredicate:notFlipped] withRowAnimation:UITableViewRowAnimationFade];
         [table insertRowsAtIndexPaths:[coming filteredArrayUsingPredicate:notFlipped] withRowAnimation:UITableViewRowAnimationFade];
     } completion:^(BOOL finished) {
@@ -1075,6 +1075,7 @@ static SGModRow *switchForRow(SGModRow *row, NSArray<SGModSection *> *sections) 
 
 // Follow chained switches, with a depth limit for cycles.
 BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
+    if (row.lacks && row.lacks()) return YES;
     SGModRow *at = row;
     for (int step = 0; step < 4 && at.waitsOn; step++) {
         SGModRow *on = switchForRow(at, sections);
@@ -1185,8 +1186,9 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
 }
 
 - (CGFloat)layOutHeaderForWidth:(CGFloat)width {
-    UIEdgeInsets margins = self.tableView.layoutMargins;
-    _preview.layoutMargins = UIEdgeInsetsMake(0, margins.left, 0, margins.right);
+    // The preview adds the safe area to its margins itself.
+    UIEdgeInsets margins = self.tableView.layoutMargins, sides = SGPageColumnSides(self.tableView);
+    _preview.layoutMargins = UIEdgeInsetsMake(0, margins.left - sides.left, 0, margins.right - sides.right);
     CGFloat height = [_preview sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)].height;
     _preview.frame = CGRectMake(0, 0, width, height);
     return height;
@@ -1269,7 +1271,7 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
     if (_intro) SGFitNote(self.tableView, _intro, 24, 0);
-    if (_footer) SGFitNote(self.tableView, _footer, 16, 24);
+    if (_footer) SGFitNote(self.tableView, _footer, 8, 24);
     if (_header) [self fitHeader];
 }
 
@@ -1326,16 +1328,16 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
 // Each second: the rows that come and go by themselves, then every value, slider and menu in view.
 - (void)tick {
     if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
-    if (_hasVisiblePredicates) [self showRows:NO then:nil];
+    if (_hasVisiblePredicates) [self showRows:NO waiting:nil then:nil];
     [self readValues];
     for (UITableViewCell *cell in self.tableView.visibleCells) {
         NSIndexPath *path = [self.tableView indexPathForCell:cell];
         if (!path) continue;
         SGModRow *row = [self rowAt:path];
         if ([cell isKindOfClass:SGModSliderCell.class]) [(SGModSliderCell *)cell readNumber];
-        UIButton *menu = (UIButton *)cell.accessoryView;
+        UIButton *menu = (UIButton *)endOf(cell);
         if (row.menu && [menu isKindOfClass:UIButton.class] && ![menu.accessibilityValue isEqualToString:SGL(row.value())] && !menu.isTracking) {
-            cell.accessoryView = [self menuButtonFor:row];
+            [self setEnd:[self menuButtonFor:row] of:cell row:row];
         }
     }
 }
@@ -1369,33 +1371,38 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
             if (row.isNew && row.isNew()) cell.accessibilityValue = shownValue(row);
             continue;
         }
-        if (row.page && row.value) {
+        if (opensWithValue(row)) {
             // valueAndChevron is sized to its text, so a new text gets a new one.
             NSString *text = shownValue(row) ?: @"";
-            UILabel *shown = (UILabel *)cell.accessoryView.subviews.firstObject;
+            UILabel *shown = (UILabel *)endOf(cell).subviews.firstObject;
             if (![shown isKindOfClass:UILabel.class] || [shown.text ?: @"" isEqualToString:text]) continue;
             // Drawn whole when it wears "New": the capsule may not fit beside the new text.
             if (row.isNew && row.isNew()) [self.tableView reloadRowsAtIndexPaths:@[[self.tableView indexPathForCell:cell]] withRowAnimation:UITableViewRowAnimationNone];
-            else cell.accessoryView = valueAndChevron(text);
+            else [self setEnd:SGValueAndChevron(text) of:cell row:row];
             continue;
         }
         if (row.swatch) {
-            UILabel *shown = (UILabel *)cell.accessoryView.subviews.lastObject;
-            if ([shown isKindOfClass:UILabel.class] && ![shown.text isEqualToString:shownValue(row)]) cell.accessoryView = valueView(row);
+            UILabel *shown = (UILabel *)endOf(cell).subviews.lastObject;
+            if ([shown isKindOfClass:UILabel.class] && ![shown.text isEqualToString:shownValue(row)]) [self setEnd:valueView(row) of:cell row:row];
             continue;
         }
-        UILabel *label = (UILabel *)cell.accessoryView;
-        if (!row.value || row.page || ![label isKindOfClass:UILabel.class]) continue;
-        NSString *next = shownValue(row);
-        if ([label.text isEqualToString:next]) continue;
-        label.text = next;
-        [label sizeToFit];
-        [cell setNeedsLayout];
+        UILabel *label = (UILabel *)endOf(cell);
+        if (!row.value || row.page || ![label isKindOfClass:UILabel.class] || [label.text isEqualToString:shownValue(row)]) continue;
+        [self setEnd:valueView(row) of:cell row:row];
     }
 }
 
+// What a row ends in, behind its ⓘ when it has one, as bright as the row is.
+- (void)setEnd:(UIView *)end of:(UITableViewCell *)cell row:(SGModRow *)row {
+    cell.accessoryView = row.info || row.looks || row.help ? [self infoButtonBeside:end] : end;
+    SGSetEndAlpha(cell, cell.contentView.alpha);
+    [cell setNeedsLayout];
+}
+
+// Nil past a section's rows: a subclass draws sections of its own over empty ones here (the Tab bar pages).
 - (SGModRow *)rowAt:(NSIndexPath *)path {
-    return _shown[(NSUInteger)path.section][(NSUInteger)path.row];
+    NSArray<SGModRow *> *rows = _shown[(NSUInteger)path.section];
+    return (NSUInteger)path.row < rows.count ? rows[(NSUInteger)path.row] : nil;
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table {
@@ -1443,7 +1450,11 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
 
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
     SGModRow *row = [self rowAt:path];
-    if (row.cell) return row.cell(table);
+    if (row.cell) {
+        UITableViewCell *cell = row.cell(table);
+        if (row.dimsWithout) cell.contentView.alpha = [self isDimmed:row] ? SGWaitingAlpha : 1;
+        return cell;
+    }
     if (row.number) {
         SGModSliderCell *cell = [table dequeueReusableCellWithIdentifier:@"slider"] ?: [[SGModSliderCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"slider"];
         cell.backgroundColor = SGCardBackground();
@@ -1471,9 +1482,10 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
         showWaiting(cell, [self isWaiting:row], [self switchFor:row].title);
         return cell;
     }
-    // A checked row's cells set their own accessory and traits, which no other row resets.
-    UITableViewCell *cell = SGDequeueCell(table, row.checked ? @"checked" : @"row");
-    SGFillCell(cell, SGL(row.title), shownSubtitle(row), row.color, row.symbol);
+    // A checked row's cells set their own accessory and traits, which no other row resets, and a row to tap is a button.
+    BOOL button = !row.key && !row.checked && !row.menu && (row.page || row.action);
+    UITableViewCell *cell = SGDequeueCell(table, row.checked ? @"checked" : button ? @"button" : @"row");
+    SGFillCell(cell, SGL(row.title), shownSubtitle(row), titleColor(row), row.symbol);
     BOOL isNew = row.page && row.isNew && row.isNew();
     // A reused cell keeps its label, so every row sets it.
     cell.accessibilityLabel = !isNew ? nil : [NSString stringWithFormat:SGL(@"%@, new"), row.subtitle.length ? [NSString stringWithFormat:@"%@, %@", SGL(row.title), shownSubtitle(row)] : SGL(row.title)];
@@ -1482,19 +1494,17 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
     UIListContentConfiguration *content = (UIListContentConfiguration *)cell.contentConfiguration;
     if (SGAccessibilityTextSize() && row.value) content.secondaryText = stackedValue(row);
     if (row.color) content.secondaryTextProperties.color = row.color;
-    BOOL tile = row.symbol && !row.color && (self.tiles || row.forceTile);
+    BOOL tile = row.symbol && !row.color && self.tiles;
     if (tile) content.image = row.tint ? SGTileImageTinted(row.symbol, row.tint) : SGTileImage(row.symbol);
-    else if (!row.color) content.image = nil;
-    CGFloat inset = tile ? SGTileRowInset : row.symbol && row.color ? 48 : 16;
-    if (row.thumbnail) {
-        UIImage *thumbnail = row.drawn[@"thumbnail"];
-        if (!thumbnail) row.drawn[@"thumbnail"] = thumbnail = row.thumbnail(kThumbnail);
-        content.image = thumbnail;
-        content.imageToTextPadding = 13;
-        inset = 16 + kThumbnail.width + 13;
-    }
+    else if (row.showsSymbol) {
+        content.image = [UIImage systemImageNamed:row.symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:kPartSymbol weight:UIImageSymbolWeightRegular]];
+        content.imageProperties.tintColor = [UIColor colorWithWhite:1 alpha:0.85];
+        content.imageProperties.reservedLayoutSize = CGSizeMake(kPartSymbolBox, 0);
+        content.imageToTextPadding = 12;
+    } else if (!row.color) content.image = nil;
+    CGFloat inset = tile ? SGTileRowInset : row.showsSymbol ? 16 + kPartSymbolBox + 12 : row.symbol && row.color ? 48 : 16;
     cell.contentConfiguration = content;
-    cell.separatorInset = UIEdgeInsetsMake(0, inset, 0, 0);
+    SGSeparatorFrom(cell, inset);
 
     if (row.key) {
         BOOL locked = flagRowLocked(row);
@@ -1502,7 +1512,8 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
         BOOL beats = NO;
         if (locked) SGLockedFlagValue(row.key, &beats);
         BOOL showsLock = locked && (beats || !SGFlagOverride(row.key));
-        BOOL on = row.flag ? (showsLock ? lockedRowOn(row) : flagRowOn(row)) : SGFlag(row.key, row.defaultOn) != row.inverted;
+        BOOL stored = row.flag ? (showsLock ? lockedRowOn(row) : flagRowOn(row)) : SGFlag(row.key, row.defaultOn);
+        BOOL on = stored != row.inverted;
         UIControl *toggle;
         if (row.glows) {
             SGGlowSwitch *glow = [SGGlowSwitch new];
@@ -1511,7 +1522,7 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
             toggle = glow;
         } else {
             UISwitch *plain = [UISwitch new];
-            plain.onTintColor = SGGreen();
+            plain.onTintColor = SGAccentFill();
             plain.on = on;
             plain.accessibilityLabel = SGL(row.title);
             toggle = plain;
@@ -1520,31 +1531,44 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
         // A disabled switch would swallow the tap; letting it through is what gets the row asked.
         toggle.userInteractionEnabled = !locked;
         [toggle addTarget:self action:@selector(toggled:) forControlEvents:UIControlEventValueChanged];
-        cell.accessoryView = row.info || row.looks ? [self infoButtonBeside:toggle] : toggle;
+        [self setEnd:toggle of:cell row:row];
         cell.selectionStyle = locked ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
     } else if (row.page) {
-        UIView *link = row.value && !SGAccessibilityTextSize() ? valueAndChevron(shownValue(row)) : SGChevronView();
-        cell.accessoryView = row.info ? [self infoButtonBeside:link] : link;
-        NSAttributedString *marked = isNew && !SGAccessibilityTextSize() ? titleWithCapsule(row, table, tile, cell.accessoryView) : nil;
+        [self setEnd:row.value && !SGAccessibilityTextSize() ? SGValueAndChevron(shownValue(row)) : SGChevronView() of:cell row:row];
+        NSAttributedString *marked = isNew ? titleWithCapsule(row, table, tile, cell.accessoryView) : nil;
         if (marked) {
             content.attributedText = marked;
             cell.contentConfiguration = content;
         }
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     } else if (row.menu) {
-        cell.accessoryView = [self menuButtonFor:row];
+        [self setEnd:[self menuButtonFor:row] of:cell row:row];
+    } else if (row.action && row.actionStyle == SGActionStyleEdit) {
+        [self setEnd:row.value && !SGAccessibilityTextSize() ? SGValueAndChevron(shownValue(row)) : SGChevronView() of:cell row:row];
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     } else if (row.value) {
-        cell.accessoryView = SGAccessibilityTextSize() ? nil : valueView(row);
+        [self setEnd:SGAccessibilityTextSize() ? nil : valueView(row) of:cell row:row];
         cell.selectionStyle = row.action ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
     } else if (row.action) {
+        if (row.actionStyle == SGActionStyleLeave) [self setEnd:SGOutsideArrow() of:cell row:row];
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     }
-    // SGChoicePage's checkmark.
-    if (row.checked) SGCheckCell(cell, row.checked(), SGGreen());
+    // A list's checkmark.
+    if (row.checked) SGCheckCell(cell, row.checked(), SGAccentMark());
     BOOL waiting = [self isWaiting:row];
     showWaiting(cell, waiting, [self switchFor:row].title);
+    if (button) cell.accessibilityTraits = UIAccessibilityTraitButton | (waiting ? UIAccessibilityTraitNotEnabled : 0);
     if (waiting) cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    else if (flagRowLocked(row) || [self isDimmed:row]) showDim(cell, YES);
     return cell;
+}
+
+- (BOOL)isDimmed:(SGModRow *)row {
+    if (!row.dimsWithout) return NO;
+    for (SGModSection *section in _sections) for (SGModRow *on in section.rows) {
+        if ([on.key isEqualToString:row.dimsWithout]) return !SGFlag(on.key, on.defaultOn);
+    }
+    return NO;
 }
 
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)path {
@@ -1576,45 +1600,29 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
     NSMutableArray<UIAction *> *items = [NSMutableArray array];
     [row.menu enumerateObjectsUsingBlock:^(NSString *name, NSUInteger i, BOOL *stop) {
         UIAction *item = [UIAction actionWithTitle:SGL(name) image:nil identifier:nil handler:^(UIAction *action) {
+            NSString *key = row.menuKey;
+            NSInteger fallback = row.menuFallback;
+            if (key && row.needsRestart) SGRestartWillChange(key, ^id { return @(SGInt(key, fallback)); });
+            if (key && row.willChange) row.willChange();
+            if (key) SGSetInt(key, (NSInteger)i);
             if (row.chosen) row.chosen((NSInteger)i);
-            [weakSelf.tableView reloadData];
+            void (^reload)(void) = ^{ [weakSelf.tableView reloadData]; };
+            if (![weakSelf showRowsThen:reload]) reload();
         }];
+        if (i < row.choiceNotes.count) item.subtitle = SGL(row.choiceNotes[i]);
         item.state = [name isEqualToString:current] ? UIMenuElementStateOn : UIMenuElementStateOff;
         [items addObject:item];
     }];
-    UIButtonConfiguration *look = [UIButtonConfiguration plainButtonConfiguration];
-    NSString *shown = SGAccessibilityTextSize() ? nil : SGL(current);   // under the title instead
-    look.attributedTitle = shown ? [[NSAttributedString alloc] initWithString:shown attributes:@{NSFontAttributeName: SGTitleFont()}] : nil;
-    look.image = [UIImage systemImageNamed:@"chevron.up.chevron.down" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightSemibold]];
-    look.imagePlacement = NSDirectionalRectEdgeTrailing;
-    look.imagePadding = 5;
-    look.baseForegroundColor = SGGrey();
-    look.contentInsets = NSDirectionalEdgeInsetsMake(14, 12, 14, 0);
-    UIButton *button = [UIButton buttonWithConfiguration:look primaryAction:nil];
-    button.menu = [UIMenu menuWithChildren:items];
-    button.showsMenuAsPrimaryAction = YES;
-    button.accessibilityLabel = SGL(row.title);
-    button.accessibilityValue = SGL(current);
-    [button sizeToFit];
-    return button;
+    return SGMenuButton(SGL(row.title), SGL(current), items);
 }
 
 // The ⓘ to the left of the switch (or of a choice's name and chevron), the gray of a subtitle. Its touch target
 // reaches up to the switch.
 - (UIView *)infoButtonBeside:(UIView *)toggle {
-    UIButton *info = [UIButton buttonWithType:UIButtonTypeSystem];
-    UIImageSymbolConfiguration *symbol = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightRegular];
-    [info setImage:[UIImage systemImageNamed:@"info.circle" withConfiguration:symbol] forState:UIControlStateNormal];
-    info.tintColor = SGGrey();
-    info.accessibilityLabel = SGL(@"About this setting");
-    [info addTarget:self action:@selector(infoTapped:) forControlEvents:UIControlEventTouchUpInside];
-    [toggle sizeToFit];
-    CGFloat side = kTarget, height = MAX(side, toggle.bounds.size.height);
-    UIView *box = [[UIView alloc] initWithFrame:CGRectMake(0, 0, side + toggle.bounds.size.width, height)];
-    info.frame = CGRectMake(0, (height - side) / 2, side, side);
-    toggle.frame = CGRectMake(side, (height - toggle.bounds.size.height) / 2, toggle.bounds.size.width, toggle.bounds.size.height);
-    [box addSubview:info];
-    [box addSubview:toggle];
+    __weak typeof(self) weakSelf = self;
+    __block __weak UIView *weakBox;
+    UIView *box = SGWithInfo(toggle, ^{ [weakSelf infoTapped:weakBox.subviews.firstObject]; });
+    weakBox = box;
     return box;
 }
 
@@ -1622,12 +1630,17 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
     NSIndexPath *path = [self pathOf:button];
     if (!path) return;
     SGModRow *row = [self rowAt:path];
+    if (row.help) {
+        row.help();
+        return;
+    }
     if (row.looks) {
         [self showLooksOf:row from:button];
         return;
     }
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(row.title) message:SGL(row.info) preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:SGL(@"OK") style:UIAlertActionStyleCancel handler:nil]];
+    SGPresentDark(alert);
     [self presentViewController:alert animated:YES completion:nil];
 }
 
@@ -1703,7 +1716,7 @@ static const NSTimeInterval kGlassSwitchSettle = 0.95;
     BOOL fallback = row.defaultOn;
     if (row.needsRestart && !row.flag) SGRestartWillChange(key, ^id { return @(SGFlag(key, fallback)); });
     if (row.willChange) row.willChange();
-    if (row.flag) SGSetFlagOverride(row.key, on ? @(!row.forceOff) : nil);
+    if (row.flag) SGSetFlagOverride(row.key, on != row.inverted ? @(!row.forceOff) : nil);
     else SGSetEnabled(row.key, on != row.inverted);
     if (row.changed) row.changed(on);
     // A glowing switch is let finish its slide before the reload puts a new one in its place; rows coming
@@ -1714,14 +1727,17 @@ static const NSTimeInterval kGlassSwitchSettle = 0.95;
     void (^reload)(void) = ^{
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self reloadWhenIdle]; });
     };
-    BOOL moved = [self showRowsThen:row.changed ? reload : nil];
-    // The rows waiting on this switch stay where they are and fade to their new state.
+    // The rows waiting on this switch stay where they are and fade to their new state. Looked up before rows go: until
+    // the table has laid out, the paths it calls visible are the old ones, past the end of a section that got shorter.
     NSMutableArray<NSIndexPath *> *waiting = [NSMutableArray array];
     for (NSIndexPath *visible in self.tableView.indexPathsForVisibleRows) {
-        if ([self row:[self rowAt:visible] waitsOnKey:row.key]) [waiting addObject:visible];
+        SGModRow *other = [self rowAt:visible];
+        if ([self row:other waitsOnKey:row.key] || (row.key && [other.dimsWithout isEqualToString:row.key])) [waiting addObject:visible];
     }
-    if (waiting.count) [self.tableView reloadRowsAtIndexPaths:waiting withRowAnimation:UITableViewRowAnimationFade];
-    if (row.changed && !moved) reload();
+    if (![self showRows:YES waiting:waiting then:row.changed ? reload : nil]) {
+        if (waiting.count) [self.tableView reloadRowsAtIndexPaths:waiting withRowAnimation:UITableViewRowAnimationFade];
+        if (row.changed) reload();
+    }
     if (on && row.warning) [self warn:row];
 }
 
@@ -1732,6 +1748,7 @@ static const NSTimeInterval kGlassSwitchSettle = 0.95;
                          message:SGL(@"Another switch is forcing this flag, so the row shows what it forces instead of taking a value of its own.")
                   preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:SGL(@"OK") style:UIAlertActionStyleCancel handler:nil]];
+    SGPresentDark(alert);
     [self presentViewController:alert animated:YES completion:nil];
 }
 
@@ -1743,6 +1760,7 @@ static const NSTimeInterval kGlassSwitchSettle = 0.95;
         SGOpenURL(SGRepoURL);
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:SGL(@"OK") style:UIAlertActionStyleCancel handler:nil]];
+    SGPresentDark(alert);
     [self presentViewController:alert animated:YES completion:nil];
 }
 

@@ -4,6 +4,7 @@
 // serial queue of its own and swapped whole under a lock, so a lookup never waits for it.
 #import <os/lock.h>
 #import "Core/SGCore.h"
+#import "Core/SGFileName.h"
 #import "Shared/Lyrics/Lyrics.h"
 #import "Headers/SPTPlayer.h"
 #import "LocalFiles.h"
@@ -119,7 +120,7 @@ static NSString *linkKey(NSString *track) {
 static NSString *linkedName(NSString *track) {
     NSString *key = linkKey(track);
     id name = key ? allLinks()[key] : nil;
-    return [name isKindOfClass:NSString.class] ? name : nil;
+    return SGIsFileName(name) ? name : nil;
 }
 
 // A local file's key is its bare URI, so this is linkedName for local files only.
@@ -501,7 +502,7 @@ static SGLyricsIndex *currentIndex(NSString *track, NSArray<NSString *> *names) 
     }
     os_unfair_lock_unlock(&sg_indexLock);
     if (start) rebuildIndex(nil);
-    if (!index && track) SGLog(@"lrc: %@ asked before the folder was indexed", track);
+    if (!index && track) SGLog(@"lrc: a track asked before the folder was indexed");
     return index;
 }
 
@@ -652,7 +653,11 @@ static NSString *freeName(NSString *given) {
 NSString *SGImportLRC(NSURL *url, NSString *uri, NSError **error) {
     BOOL scoped = [url startAccessingSecurityScopedResource];
     NSError *readError = nil;
-    NSData *data = [NSData dataWithContentsOfURL:url options:0 error:&readError];
+    // Any file can be picked, a film too: its size is asked before it is read.
+    NSNumber *size = nil;
+    [url getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
+    BOOL large = size.unsignedLongLongValue > kMostBytes;
+    NSData *data = large ? nil : [NSData dataWithContentsOfURL:url options:0 error:&readError];
     if (scoped) [url stopAccessingSecurityScopedResource];
     static NSRegularExpression *root;
     static dispatch_once_t once;
@@ -663,9 +668,9 @@ NSString *SGImportLRC(NSURL *url, NSString *uri, NSError **error) {
     BOOL ttml = isTTML(url.lastPathComponent);
     NSString *reason = nil, *text = nil;
     SGLRCSheet *parsed = nil;   // a TTML's, read here once and kept for the index build
-    if (!data) reason = readError.localizedDescription ?: @"The file could not be read.";
+    if (large) reason = @"The file is over 1 MB, too large for lyrics.";
+    else if (!data) reason = readError.localizedDescription ?: @"The file could not be read.";
     else if (!data.length) reason = @"The file is empty.";
-    else if (data.length > kMostBytes) reason = @"The file is over 1 MB, too large for lyrics.";
     else {
         text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
             ?: [[NSString alloc] initWithData:data encoding:NSUTF16StringEncoding];
@@ -686,7 +691,7 @@ NSString *SGImportLRC(NSURL *url, NSString *uri, NSError **error) {
     NSError *writeError = nil;
     [NSFileManager.defaultManager createDirectoryAtPath:directory() withIntermediateDirectories:YES attributes:nil error:&writeError];
     if (![text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&writeError]) {
-        SGLog(@"lrc: %@ not written: %@", name, writeError);
+        SGLog(@"lrc: an imported file not written: %@ %ld", writeError.domain, (long)writeError.code);
         if (error) *error = writeError;
         return nil;
     }
@@ -704,19 +709,19 @@ NSString *SGImportLRC(NSURL *url, NSString *uri, NSError **error) {
         storeLinks(links);
     }
     if (first || key) moveToTop();
-    SGLog(@"lrc: imported %@%@", name, key ? [@" for " stringByAppendingString:key] : @"");
+    SGLog(@"lrc: imported a .%@ file%@", name.pathExtension, key ? @" for a song" : @"");
     // A file linked to the song now stands over a source picked for it before.
     NSString *spotify = spotifyID(key);
-    if (spotify) SGLyricsDropChoice(spotify, SGLyricsChosenSource(spotify));
+    if (spotify) SGLyricsForgetChoice(spotify);
     changed(key ? @[key] : @[]);
     return name;
 }
 
 BOOL SGDeleteImportedLRC(NSString *name) {
-    if (!name.length || name.pathComponents.count != 1) return NO;
+    if (!SGIsFileName(name)) return NO;
     NSError *error = nil;
     if (![NSFileManager.defaultManager removeItemAtPath:[directory() stringByAppendingPathComponent:name] error:&error]) {
-        SGLog(@"lrc: %@ not deleted: %@", name, error);
+        SGLog(@"lrc: an imported file not deleted: %@ %ld", error.domain, (long)error.code);
         return NO;
     }
     NSMutableDictionary *links = [allLinks() mutableCopy];

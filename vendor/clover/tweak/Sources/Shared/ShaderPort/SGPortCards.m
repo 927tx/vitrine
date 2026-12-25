@@ -37,16 +37,19 @@ void SGPortCardsReset(void) {
 static NSDictionary *setupFor(NSDictionary *style, UIImage *image) {
     NSMutableString *css = [NSMutableString string];
     NSArray *fonts = style[@"fonts"];
-    NSURL *root = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"ChromaShaders/Fonts"];
     if ([fonts isKindOfClass:NSArray.class] && fonts.count) {
+        NSMutableSet<NSString *> *seen = [NSMutableSet set]; // the same font can be in the IPA too
+        for (NSURL *root in SGShaderPortFontFolders())
         for (NSURL *url in [NSFileManager.defaultManager enumeratorAtURL:root includingPropertiesForKeys:nil options:0 errorHandler:nil]) {
             if (![@[@"ttf",@"otf"] containsObject:url.pathExtension.lowercaseString]) continue;
             NSString *file = url.lastPathComponent.stringByDeletingPathExtension;
             for (NSString *family in fonts) {
                 if (![family isKindOfClass:NSString.class] || !family.length ||
                     ![[file componentsSeparatedByString:@"-"].firstObject isEqual:[family stringByReplacingOccurrencesOfString:@" " withString:@""]]) continue;
+                if ([seen containsObject:file]) break;
                 NSData *font = [NSData dataWithContentsOfURL:url];
                 if (!font.length) continue;
+                [seen addObject:file];
                 [css appendFormat:@"@font-face{font-family:'%@';font-weight:%@;font-style:%@;src:url(data:font/ttf;base64,%@)}",
                     family, [file containsString:@"Bold"] ? @"700" : [file containsString:@"Regular"] ? @"400" : @"100 900",
                     [file containsString:@"Italic"] ? @"italic" : @"normal", [font base64EncodedStringWithOptions:0]];
@@ -75,7 +78,7 @@ static NSString *stamp(SGKaraokeLine *line) {
 - (void)failed:(NSError *)error {
     if (cards != self) return;
     _pick.clipStatus = @"Card unavailable";
-    SGLog(@"shader port: card %@ failed: %@", _pick.name, error.localizedDescription);
+    SGLog(@"shader port: card %@ failed: %@ %ld", SGShaderPortLogName(_pick), error.domain, (long)error.code);
     _web = nil;
     _ready = NO;
 }

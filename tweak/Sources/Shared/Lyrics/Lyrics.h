@@ -7,7 +7,7 @@
 // state (KaraokeSource.x).
 #import <UIKit/UIKit.h>
 
-@class SGModRow, SGModSection;
+@class SGModRow, SGModSection, SPTPlayerState;
 // LyricsSettings.m: the Lyrics page's parts (App/Pages.m puts the page together): where lyrics come
 // from, naming the source (read by the redesign's lyrics view only), the lock screen, which
 // language a line's translation is taken in, of those the lyrics come with, and the one Musixmatch's
@@ -122,7 +122,16 @@ typedef NS_ENUM(NSUInteger, SGKaraokeAlign) {
 // The line as its source gave it, where a starred word was filled in (LyricsWords.m); nil for every other line. A
 // translation saved for either text is the line's.
 @property (nonatomic, copy) NSString *givenText;
+// The chorus the line is part of, counted from 1 as the source names the song's parts; 0 for any other line, and for
+// every line of a source that names none.
+@property (nonatomic) NSInteger chorus;
 @end
+
+// LyricsChorus.m: where the choruses named by the lines are, in time order, each an NSRange of milliseconds. Two that
+// follow each other with nothing sung between are one. nil where no timed line is part of a chorus: nothing is guessed.
+NSArray<NSValue *> *SGLyricsChoruses(NSArray<SGKaraokeLine *> *lines);
+// The start of the first chorus more than a second after `ms`; NSNotFound when none is.
+NSInteger SGLyricsNextChorus(NSArray<NSValue *> *choruses, NSInteger ms);
 
 BOOL SGKaraokeHasTranslations(NSArray<SGKaraokeLine *> *lines);
 // `lines` with the words of `to` in each line that has the words of the line at its place in `from`, whatever else a
@@ -191,13 +200,23 @@ SGKaraokeLine *SGKaraokePieceLine(NSArray<SGKaraokePiece *> *pieces, NSInteger s
 NSArray<SGKaraokeLine *> *SGKaraokeEstimatedLines(NSArray<NSNumber *> *starts, NSArray<NSString *> *texts);
 // Lines with no time at all, for lyrics that come as plain text; a ♪ or empty text is dropped.
 NSArray<SGKaraokeLine *> *SGKaraokeStaticLines(NSArray<NSString *> *texts);
+// The lines without their times, for another recording of the song than the one they were timed for.
+NSArray<SGKaraokeLine *> *SGKaraokeLinesUntimed(NSArray<SGKaraokeLine *> *lines);
+// Whether a music video this long, in milliseconds, can go by the times of a recording that long. One with an intro or
+// another cut cannot, and Spotify's own lyrics for a video come without times.
+static inline BOOL SGKaraokeVideoKeepsTimes(NSInteger video, NSInteger recording) {
+    return video > 0 && recording > 0 && labs(video - recording) <= 2000;
+}
 // The finest timing any of the lines has; SGKaraokeTimingNone for none at all.
 SGKaraokeTiming SGKaraokeLinesTiming(NSArray<SGKaraokeLine *> *lines);
 // The lines in the order they start, lines starting together kept as they came; the array itself when
 // it is in order already, which it nearly always is.
 NSArray<SGKaraokeLine *> *SGKaraokeInTimeOrder(NSArray<SGKaraokeLine *> *lines);
 
-NSArray<SGKaraokeLine *> *SGKaraokeLinesForTrack(NSString *trackID);   // nil until the lyrics came
+// nil until the lyrics came. The music video playing has its song's when none came for the video.
+NSArray<SGKaraokeLine *> *SGKaraokeLinesForTrack(NSString *trackID);
+// The track those lines were found for: the video's song when they are its song's, else the track itself.
+NSString *SGKaraokeLinesTrack(NSString *trackID);
 void SGKaraokeKeepLines(NSString *trackID, NSArray<SGKaraokeLine *> *lines);
 // The words of `to` put in the track's kept lines for those of `from` (SGKaraokeLinesTakingWords), once whatever was
 // handed to SGKaraokeKeepLines before this is kept. Nothing when the lines kept are other ones.
@@ -235,6 +254,9 @@ void SGKaraokeAskSpotifyForTiming(NSString *trackID);
 // order walked, then Spotify's own weighed against the answer. While a look for it is out (SGKaraokeLooking),
 // that is done once the look ends, its answer dropped from the sources' kept ones first. Main queue.
 void SGKaraokeAskAgain(NSString *trackID);
+// The same for every track with lines kept but the ones in `but`, and for those found to have none unless the sources still
+// keep that answer. Main queue.
+void SGKaraokeAskAllAgain(NSSet<NSString *> *but);
 BOOL SGEeveeSpotifyInjected(void);
 // EeveeSpotify is injected and answers Spotify's lyrics, by its own settings (lyricsSource, and
 // patchType in its Reincarnated fork). Both answering the same request froze Spotify after launch, so
@@ -247,6 +269,8 @@ BOOL SGEeveeLyricsOn(void);
 BOOL SGLyricsStandAsideForEevee(void);
 // The base62 id, a local file's lyrics key (Shared/LocalFiles), nil before the player reported.
 NSString *SGKaraokePlayingTrack(void);
+// The same of a state reported. As a song begins, observers are told before the player itself names it.
+NSString *SGKaraokeTrackIn(SPTPlayerState *state);
 NSInteger SGKaraokePositionMs(void);     // negative when unknown
 // The Lyrics page's General delay: every line shows this many ms later than the song, for headphones that play
 // behind it. Whatever times lines against the position compares them with the position less this, and a

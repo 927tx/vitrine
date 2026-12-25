@@ -22,8 +22,9 @@
 //               the player's own cover and shadow hidden meanwhile.
 // All of it is taken down in -destroyTransitioningContext, which Spotify calls from -animationEnded:.
 //
-// Skipped on a regular width (Spotify's iPad branch), with Reduce Motion on, or while the bar has no
+// Skipped on a regular width (Spotify's iPad branch), or while the bar has no
 // card (hidden, not styled yet): Spotify's own transition then runs untouched.
+// With Reduce Motion on the player dissolves in and out instead, at any width (dissolveTransition); on 9.1.78 Spotify's own runs.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
@@ -298,7 +299,9 @@ static CGRect coverTarget(UIView *overlay) {
 }
 
 @implementation SGRPlayerMorph {
-    __weak UIView *_container, *_overlay, *_bar;
+    __weak UIView *_container;
+    __weak UIView *_overlay;
+    __weak UIView *_bar;
     UIView *_sheetHost, *_coverHost;
     UIView *_sheet;
     // The minimized transition grows a live glass surface that matches
@@ -321,7 +324,8 @@ static CGRect coverTarget(UIView *overlay) {
     // In a Jam (follow mode only): the mask on the stand-in or its picture, its strip part fading on the way open, and
     // a close's copy of the strip's glass, which fades by alpha.
     CALayer *_stripMask, *_stripPart;
-    __weak UIView *_masked, *_stripPane;
+    __weak UIView *_masked;
+    __weak UIView *_stripPane;
     CGFloat _stripPaneAlpha;
     CGRect _card, _barArtwork, _barRest, _spotifyFrame;
     CGFloat _cardRadius, _spotifyAlpha, _restY;
@@ -540,6 +544,10 @@ static CGRect coverTarget(UIView *overlay) {
             _miniDim = SGRDarkenGlass(_miniGlass, &kMorphCardDimKey, radius, 0.63);
         } else {
             _miniGlass = SGGlassFor(_sheet, &kMorphCardGlassKey);
+            // As the bar's own pane is now, dimmed or not.
+            UIView *barPane = SGRNowPlayingBarGlassPane();
+            if ([barPane isKindOfClass:UIVisualEffectView.class] && ((UIVisualEffectView *)barPane).effect)
+                ((UIVisualEffectView *)_miniGlass).effect = ((UIVisualEffectView *)barPane).effect;
             _miniGlass.userInteractionEnabled = NO;
             _miniGlass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
             _miniGlass.frame = _sheet.bounds;
@@ -784,9 +792,9 @@ static CGRect coverTarget(UIView *overlay) {
                     : CGRectMake(coverSheetRect.origin.x + flying.origin.x / coverSX,
                                  coverSheetRect.origin.y + flying.origin.y / coverSY,
                                  flying.size.width / coverSX, flying.size.height / coverSY);
-                // Interpolate from the bar artwork's shape to the active player target (8pt lyrics thumbnail vs 12pt scaled cover).
+                // Interpolate from the bar artwork's shape to the active player target (8pt lyrics thumbnail vs the scaled cover).
                 CGFloat barRadius = SGRNowPlayingArtworkCornerRadius(from.size.width);
-                CGFloat targetRadius = (lyricsOpen ? SGRRadiusCover : SGRRadiusArtwork * SGRPlayerCoverScale()) * scale;
+                CGFloat targetRadius = (lyricsOpen ? SGRRadiusCover : SGRPlayerCoverRadius() * SGRPlayerCoverScale()) * scale;
                 self->_cover.layer.cornerRadius = lerp(barRadius, targetRadius, t) / coverAvgScale;
                 // When lyrics are open, the 72pt thumbnail stays visible even over animated artwork unless controls auto-hid it.
                 BOOL hidesAtTop = lyricsOpen ? !SGRPlayerLyricsThumbShown() : SGRPlayerMotionShowing();
@@ -1015,6 +1023,7 @@ static void runAtSpeed(CALayer *layer, float speed) {
         layer.speed = 1;
         layer.beginTime = layer.timeOffset = 0;
     } else if (self.sped) runAtSpeed(self.container.layer, 1);
+    SGRPlayerLyricLineUpdate();   // its clock was laid against the held one
     // Whether a close in a Jam ends at t 0: Spotify parks the player at its bar frame's top, the strip's, and restY is the card's.
     if (self.closing && self.morph.masksStrip) {
         static dispatch_once_t once;
@@ -1070,7 +1079,7 @@ static CGRect rectIvarOf(id object, const char *name) {
 }
 
 static void followTransition(id transition, id<UIViewControllerContextTransitioning> context, UIImage *miniContent) {
-    if (SGRReduceMotion() || !context) return;
+    if (!context) return;
     UIView *container = context.containerView;
     if (container.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassRegular) return;
     UIViewController *to = [context viewControllerForKey:UITransitionContextToViewControllerKey];
@@ -1134,9 +1143,80 @@ static void finishActiveFollowerForContext(id<UIViewControllerContextTransitioni
     if (active.overlay == toView || active.overlay == fromView) [active finish];
 }
 
+#pragma mark - Reduce Motion
+
+// Nothing travels: a picture of the window from before goes over it, Spotify's slide under the picture is over at once,
+// and the picture fades. Spotify's animations, its stand-ins and its completion stay its own.
+static const CFTimeInterval kDissolve = 0.2;
+static const float kAtOnce = 100;   // Spotify's half second in 5 ms
+
+static UIView *pictureOf(UIWindow *window) {
+    UIView *picture = [window snapshotViewAfterScreenUpdates:NO];
+    picture.userInteractionEnabled = NO;
+    return picture;
+}
+
+static void dissolve(UIView *container, UIWindow *window, UIView *picture) {
+    static NSUInteger latest;
+    NSUInteger mine = ++latest;
+    runAtSpeed(container.layer, kAtOnce);
+    [window addSubview:picture];
+    // The first open after a launch lays the player out for some 0.4 s in this turn, which the fade would lose.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [UIView animateWithDuration:kDissolve delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+            picture.alpha = 0;
+        } completion:^(BOOL finished) {
+            [picture removeFromSuperview];
+            // The container is shared: a close during the open's fade still needs its speed.
+            if (mine != latest) return;
+            CALayer *layer = container.layer;
+            layer.speed = 1;
+            layer.beginTime = layer.timeOffset = 0;
+            SGRPlayerLyricLineUpdate();   // its clock was laid against the fast one
+        }];
+    });
+}
+
+// A drag moves the player with the finger, and what is left of the way when it is let go dissolves.
+@interface SGRDragWatch : NSObject
+@property (nonatomic, weak) id<UIViewControllerContextTransitioning> context;
+@end
+
+@implementation SGRDragWatch
+- (void)tick:(CADisplayLink *)link {
+    id<UIViewControllerContextTransitioning> context = self.context;
+    if (context.isInteractive) return;
+    [link invalidate];
+    UIView *container = context.containerView;
+    UIWindow *window = container.window;
+    if (window) dissolve(container, window, pictureOf(window));
+}
+@end
+
+static void dissolveTransition(id<UIViewControllerContextTransitioning> context, void (^spotify)(void)) {
+    UIView *container = context.containerView;
+    UIWindow *window = container.window;
+    if (context.isInteractive || !window) {
+        spotify();
+        SGRDragWatch *watch = [SGRDragWatch new];
+        watch.context = context;
+        [[CADisplayLink displayLinkWithTarget:watch selector:@selector(tick:)] addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+        return;
+    }
+    UIView *picture = pictureOf(window);
+    spotify();
+    dissolve(container, window, picture);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ SGLog(@"player morph: Reduce Motion, the player dissolves"); });
+}
+
 %hook _TtC19MainUI_TabBarUIImpl24CompactOverlayTransition
 - (void)animateTransition:(id<UIViewControllerContextTransitioning>)context {
     finishActiveFollowerForContext(context);
+    if (SGRReduceMotion()) {
+        dissolveTransition(context, ^{ %orig; });
+        return;
+    }
     UIImage *miniContent = captureMiniContentBeforeTransition(context);
     %orig;
     followTransition(self, context, miniContent);
@@ -1144,6 +1224,10 @@ static void finishActiveFollowerForContext(id<UIViewControllerContextTransitioni
 
 - (void)startInteractiveTransition:(id<UIViewControllerContextTransitioning>)context {
     finishActiveFollowerForContext(context);
+    if (SGRReduceMotion()) {
+        dissolveTransition(context, ^{ %orig; });
+        return;
+    }
     UIImage *miniContent = captureMiniContentBeforeTransition(context);
     %orig;
     followTransition(self, context, miniContent);

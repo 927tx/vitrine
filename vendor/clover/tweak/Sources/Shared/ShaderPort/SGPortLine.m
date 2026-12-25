@@ -1,4 +1,5 @@
 #import "SGPortLine.h"
+#import "SGShaderPort.h"
 #import <Accelerate/Accelerate.h>
 #import <CoreText/CoreText.h>
 
@@ -12,14 +13,16 @@ static float number(NSDictionary *d, NSString *key, float fallback) {
 static CTFontRef lineFont(NSDictionary *font, CGFloat em) CF_RETURNS_RETAINED {
     NSString *family = [font[@"family"] isKindOfClass:NSString.class] ? font[@"family"] : nil;
     // Match by family rather than assuming a PostScript name. Register only the
-    // requested family, once per process, from the optional bundled font tree.
+    // requested family, once until the next import, from the imported and bundled font trees.
     static NSMutableSet *registered;
+    static NSUInteger imports;
     if (family.length) @synchronized (SGPortLine.class) {
-        if (!registered) registered = [NSMutableSet set];
+        if (!registered || imports != SGShaderPortImports()) registered = [NSMutableSet set];
+        imports = SGShaderPortImports();
         if (![registered containsObject:family]) {
             [registered addObject:family];
-            NSURL *dir = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"ChromaShaders/Fonts"];
             NSString *stem = [family.lowercaseString stringByReplacingOccurrencesOfString:@" " withString:@""];
+            for (NSURL *dir in SGShaderPortFontFolders())
             for (NSURL *url in [NSFileManager.defaultManager enumeratorAtURL:dir includingPropertiesForKeys:nil options:0 errorHandler:nil]) {
                 if (![@[@"ttf", @"otf"] containsObject:url.pathExtension.lowercaseString]) continue;
                 if ([url.lastPathComponent.lowercaseString hasPrefix:stem])

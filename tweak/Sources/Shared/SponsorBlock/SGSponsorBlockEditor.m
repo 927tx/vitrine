@@ -12,8 +12,8 @@
 
 static const NSTimeInterval kPreviewLead = 3;
 
-// Posted when a submission's request has ended, however it ended: an open editor and confirmation page look again.
-static NSString *const kSubmissionEnded = @"SGSponsorBlockSubmissionEnded";
+// Posted when a submission's or a vote's request has ended, however it ended: an open editor and confirmation page look again.
+static NSString *const kRequestEnded = @"SGSponsorBlockRequestEnded";
 static BOOL sg_submitting;   // one submission at a time, so a second page cannot send a draft that is on its way
 
 static NSString *userAgent(void) {
@@ -109,13 +109,16 @@ static void sendVote(NSString *server, SGSponsorBlockSegment *segment, SGSponsor
     withUserID(server, ^{
         NSURLRequest *request = SGSponsorBlockVoteRequest(server, segment.uuid, type, category, userAgent());
         SGSponsorBlockSend(request, ^(NSString *problem, BOOL answered) {
-            if (problem) {
+            if (problem && answered) {
                 showResult(SGL(@"Vote refused"), problem);
                 return;
             }
+            // Counted, or perhaps counted: what the server has now is there to see.
             SGSponsorBlockReload();
+            [NSNotificationCenter.defaultCenter postNotificationName:kRequestEnded object:nil];
             // The server also answers this to a vote it does not count, so no more is claimed.
-            showResult(SGL(@"Vote sent"), nil);
+            if (!problem) showResult(SGL(@"Vote sent"), nil);
+            else showResult(SGL(@"Vote not confirmed"), [NSString stringWithFormat:@"%@\n\n%@", SGL(@"It is not known whether the vote arrived."), problem]);
         });
     });
 }
@@ -214,7 +217,7 @@ static UITableViewCell *buttonCell(NSString *title, UIColor *color, BOOL enabled
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     UIListContentConfiguration *content = UIListContentConfiguration.cellConfiguration;
     content.text = title;
-    content.textProperties.color = enabled ? color ?: SGGreen() : UIColor.tertiaryLabelColor;
+    content.textProperties.color = enabled ? color ?: SGAccentMark() : UIColor.tertiaryLabelColor;
     cell.contentConfiguration = content;
     cell.selectionStyle = enabled ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
     cell.accessibilityTraits = UIAccessibilityTraitButton | (enabled ? 0 : UIAccessibilityTraitNotEnabled);
@@ -239,7 +242,7 @@ static UITableViewCell *buttonCell(NSString *title, UIColor *color, BOOL enabled
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = SGL(@"Submit segment");
-    [NSNotificationCenter.defaultCenter addObserver:self.tableView selector:@selector(reloadData) name:kSubmissionEnded object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self.tableView selector:@selector(reloadData) name:kRequestEnded object:nil];
 }
 
 - (NSArray<NSArray<NSString *> *> *)summary {
@@ -311,7 +314,7 @@ static UITableViewCell *buttonCell(NSString *title, UIColor *color, BOOL enabled
         if (!problem) SGSponsorBlockDeleteDraft(draft, episode);
         // Sent, or perhaps sent: the segments are loaded again, so what arrived is there to see.
         if (!refused) SGSponsorBlockReload();
-        [NSNotificationCenter.defaultCenter postNotificationName:kSubmissionEnded object:nil];
+        [NSNotificationCenter.defaultCenter postNotificationName:kRequestEnded object:nil];
         if (!refused && sheet.topViewController == self) [sheet popViewControllerAnimated:YES];
         if (!problem) showResult(SGL(@"Segment submitted"), nil);
         else if (refused) showResult(SGL(@"Submission refused"), problem);
@@ -386,13 +389,13 @@ typedef NS_ENUM(NSInteger, SGEditorRow) { SGRowStart, SGRowEnd, SGRowCategory, S
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"SponsorBlock";
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose
-                                                                                          target:self action:@selector(close)];
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose
+                                                                                         target:self action:@selector(close)];
     _episode = playingEpisode();
     _episodeTitle = SGPlayerState().track.trackTitle;
     _duration = SGSponsorBlockSkipper.sharedSkipper.episodeDuration;
     _draft = SGSponsorBlockDrafts(_episode).lastObject;
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(submissionEnded) name:kSubmissionEnded object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(requestEnded) name:kRequestEnded object:nil];
 
     _clock = [UILabel new];
     _clock.font = [UIFont monospacedDigitSystemFontOfSize:[UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline].pointSize weight:UIFontWeightRegular];
@@ -447,7 +450,7 @@ typedef NS_ENUM(NSInteger, SGEditorRow) { SGRowStart, SGRowEnd, SGRowCategory, S
     [SGSponsorBlockAPI fetchSegmentsForEpisode:_episode categories:SGSponsorBlockAllCategories() actionTypes:@[@"skip", @"mute", @"full"]
                                     completion:^(NSArray<SGSponsorBlockSegment *> *segments, NSError *error) {
         SGSponsorBlockEditorPage *page = weakSelf;
-        if (!page) return;
+        if (!page || (error && page->_segments.count)) return;   // what is listed stays when it cannot be read again
         page->_segments = segments;
         page->_segmentsNote = error ? SGL(@"Segments could not be loaded.") : segments.count ? nil : SGL(@"No segments for this episode yet.");
         page->_timeline.segments = segments;
@@ -492,7 +495,7 @@ typedef NS_ENUM(NSInteger, SGEditorRow) { SGRowStart, SGRowEnd, SGRowCategory, S
     [self.tableView reloadData];
 }
 
-- (void)submissionEnded {
+- (void)requestEnded {
     [self loadSegments];
     [self changed];
 }
@@ -556,7 +559,7 @@ typedef NS_ENUM(NSInteger, SGEditorRow) { SGRowStart, SGRowEnd, SGRowCategory, S
         configuration.background.cornerRadius = 0;
     }
     UIButton *button = [UIButton buttonWithConfiguration:configuration primaryAction:nil];
-    button.tintColor = SGGreen();   // Spotify gives every UIButton its own green
+    button.tintColor = SGAccentMark();   // Spotify gives every UIButton its own green
     button.menu = [UIMenu menuWithChildren:actions];
     button.showsMenuAsPrimaryAction = YES;
     button.accessibilityLabel = label;
@@ -591,7 +594,7 @@ typedef NS_ENUM(NSInteger, SGEditorRow) { SGRowStart, SGRowEnd, SGRowCategory, S
     [self showTime:time title:title on:cell];
 
     UIButton *now = [UIButton buttonWithConfiguration:UIButtonConfiguration.tintedButtonConfiguration primaryAction:nil];
-    now.tintColor = SGGreen();
+    now.tintColor = SGAccentMark();
     [now setTitle:SGL(@"Now") forState:UIControlStateNormal];
     now.enabled = self.live;
     now.accessibilityLabel = start ? SGL(@"Set start to now") : SGL(@"Set end to now");
@@ -612,11 +615,16 @@ typedef NS_ENUM(NSInteger, SGEditorRow) { SGRowStart, SGRowEnd, SGRowCategory, S
         double value = ((UIStepper *)action.sender).value;
         if (start) page->_draft.start = value;
         else page->_draft.end = value;
-        // Only this cell's text and the Submit row are redrawn: a reload would take the stepper from under the finger.
+        // Only this cell's text, the Submit row and the draft's own row under Drafts are redrawn: a reload would take the stepper from under the finger.
         [page showTime:value title:title on:weakCell];
         [page stored];
         NSUInteger submit = [page.draftRows indexOfObject:@(SGRowSubmit)];
-        [page.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:submit inSection:SGEditorDraft]] withRowAnimation:UITableViewRowAnimationNone];
+        NSMutableArray<NSIndexPath *> *rows = [NSMutableArray arrayWithObject:[NSIndexPath indexPathForRow:submit inSection:SGEditorDraft]];
+        if (page->_drafts.count > 1) {
+            NSUInteger row = [[page->_drafts valueForKey:@"identifier"] indexOfObject:page->_draft.identifier];
+            [rows addObject:[NSIndexPath indexPathForRow:row inSection:SGEditorDrafts]];
+        }
+        [page.tableView reloadRowsAtIndexPaths:rows withRowAnimation:UITableViewRowAnimationNone];
     }] forControlEvents:UIControlEventValueChanged];
 
     CGFloat height = MAX(now.bounds.size.height, stepper.bounds.size.height);

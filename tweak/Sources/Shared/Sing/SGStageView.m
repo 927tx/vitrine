@@ -48,7 +48,7 @@ static NSString *whereText(SGStageSpot spot) {
     long degrees = lroundf(spot.degrees);
     NSString *where = !degrees ? SGL(@"Straight ahead")
                                : [NSString stringWithFormat:SGL(degrees > 0 ? @"%ld° right" : @"%ld° left"), labs(degrees)];
-    return [NSString stringWithFormat:@"%@, %.1f m", where, spot.meters];
+    return [NSString localizedStringWithFormat:@"%@, %.1f m", where, spot.meters];
 }
 
 // Around the microphone, and off the drums' home on a small stage.
@@ -84,7 +84,7 @@ static CGFloat boothSide(CGFloat size) { return size < 1 ? 46 : 62; }
     if (place == SGStageVoice) _booth = [self drawnBooth];
     _name = [UILabel new];
     _name.text = [self title];
-    _name.font = SGCappedFont(SGTitleFont(), 15);
+    _name.font = SGCappedFont(SGBoldTitleFont(), 22);
     _name.textColor = UIColor.whiteColor;
     _name.isAccessibilityElement = NO;   // the part says it
     // Over a light the letters keep a dark edge.
@@ -256,14 +256,14 @@ static CAShapeLayer *shapeIn(CALayer *layer, UIColor *fill, UIColor *stroke, CGF
     _marks = marks;
     _back = [UIButton buttonWithType:UIButtonTypeSystem];
     [_back setTitle:SGL(@"Put every part back") forState:UIControlStateNormal];
-    _back.titleLabel.font = SGHintFont();
+    _back.titleLabel.font = SGTitleFont();
     _back.titleLabel.adjustsFontForContentSizeCategory = YES;
     [_back setTitleColor:SGAccentMark() forState:UIControlStateNormal];
     _back.alpha = 0;
     [_back addTarget:self action:@selector(putBack) forControlEvents:UIControlEventTouchUpInside];
     [self addSubview:_back];
     _caption = [UILabel new];
-    _caption.font = SGHintFont();
+    _caption.font = SGSubtitleFont();
     _caption.adjustsFontForContentSizeCategory = YES;
     _caption.textColor = ink(0.75);
     _caption.textAlignment = NSTextAlignmentCenter;
@@ -301,7 +301,8 @@ static CAShapeLayer *shapeIn(CALayer *layer, UIColor *fill, UIColor *stroke, CGF
 }
 
 - (CGPoint)front {
-    return CGPointMake(_stage.bounds.size.width / 2, kOver + _radius);
+    UIEdgeInsets sides = SGPageColumnSides(self);   // over the middle of the rows
+    return CGPointMake((_stage.bounds.size.width + sides.left - sides.right) / 2, kOver + _radius);
 }
 
 // How far a part reaches from its middle, the singer's walls with it.
@@ -384,7 +385,7 @@ static void setPath(CAShapeLayer *shape, UIBezierPath *path, CAMediaTimingFuncti
     _radius = large * (large < 120 ? 1 : SGStageZoom(_venue));
     _size = _radius < 130 ? 0.85 : 1;
     CGPoint front = [self front];
-    SGStagePlan plan = {fmin(_drawnWidth / 2, large + kAround + 20), front.y, size.height - front.y, _radius, size.width / 2};
+    SGStagePlan plan = {fmin(_drawnWidth / 2, large + kAround + 20), front.y, size.height - front.y, _radius, fmax(front.x, size.width - front.x)};
     CAMediaTimingFunction *timing = animated ? [CAMediaTimingFunction functionWithControlPoints:0.2 :0.8 :0.2 :1] : nil;
     CGAffineTransform there = CGAffineTransformMakeTranslation(front.x, front.y);
     UIBezierPath *(^placed)(UIBezierPath *) = ^(UIBezierPath *path) {
@@ -623,7 +624,8 @@ static void setPath(CAShapeLayer *shape, UIBezierPath *path, CAMediaTimingFuncti
         return;
     }
     [self hold:nil];
-    if (_dragged) [self placeMarksAnimated:YES];
+    // A tap too: it may have stopped the part on its way back.
+    [self placeMarksAnimated:YES];
 }
 
 - (void)carry:(SGStageMark *)mark to:(CGPoint)to {
@@ -680,6 +682,10 @@ static void setPath(CAShapeLayer *shape, UIBezierPath *path, CAMediaTimingFuncti
     _reach.opacity = held ? 1 : 0;
     for (SGStageMark *mark in _marks) if (mark == held || mark == was) [self shine:mark];
     [CATransaction commit];
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        if (!held) [self placeNames];
+        return;
+    }
     [UIView animateWithDuration:0.25 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0
                         options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
         for (SGStageMark *mark in self->_marks) mark.transform = mark == held ? CGAffineTransformMakeScale(1.2, 1.2) : CGAffineTransformIdentity;

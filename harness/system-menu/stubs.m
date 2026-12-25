@@ -1,5 +1,5 @@
 // What the menu's real sources call that this harness does not exercise: the playlist's Sort, the player's
-// background photo, Pixie downloads, lyrics refetch and the glass repaint hooks all do nothing.
+// Pixie downloads, lyrics refetch and the glass repaint hooks all do nothing.
 #import <UIKit/UIKit.h>
 #import "Redesigned/Kit/SGRAccent.h"
 #import "Redesigned/Kit/SGRRepaint.h"
@@ -18,6 +18,7 @@ UIView *SGRPlaylistMoreSortSource(UIView *more, NSString **title, BOOL *visible)
 NSArray<NSString *> *SGRPlayerBackgroundNames(void) { return @[@"Still", @"Colors", @"Fluid", @"Animated", @"Visualizer", @"Black", @"Photo"]; }
 BOOL SGRPlayerHasPhoto(void) { return NO; }
 void SGRPlayerPickPhoto(void (^done)(void)) {}
+void SGRPlayerShowLandscape(BOOL show) {}
 void SGAddPlayerStateObserver(id<SGPlayerStateObserver> observer) {}
 void SGLyricsFetchAgain(NSString *trackID) {}
 BOOL SGPixieCanDownloadTrack(NSString *uri) { return NO; }
@@ -31,3 +32,12 @@ BOOL SGSponsorBlockContributeAvailable(void) { return NO; }
 void SGSponsorBlockShowContribute(void) {}
 // Theme/PlayerSkin.x: the Standard player style adds no row.
 UIAction *SGRPlayerSkinDeviceItem(void) { return nil; }
+BOOL SGRPlayerLyricLineOn(void) { return YES; }
+BOOL SGRPlayerLyricsSwitchedOff(void) { return NO; }
+
+// Redesigned/Player/PlayerCustomize.m: the item alone, counted.
+NSUInteger sg_customized;
+UIAction *SGRPlayerCustomizeItem(UIView *more) {
+    return [UIAction actionWithTitle:@"Customize Player" image:nil identifier:nil handler:^(__unused UIAction *action) { sg_customized++; }];
+}
+NSString *SGKaraokeTrackIn(SPTPlayerState *state) { return SGKaraokePlayingTrack(); }   // main.m's

@@ -218,7 +218,7 @@ SGLyricsAsk SGLrcLibAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *r
     void (^bySearch)(void) = ^{
         SGLyricsGetJSON(SGLyricsURL(kSearch, search), headers(), ^(id found) {
             resultFor(matching(found, query), query.seconds, ^(SGLyricsResult *result) {
-                SGLog(@"lrclib: search for %@ by %@ gave %@", query.title, query.artist,
+                SGLog(@"lrclib: search for %@ gave %@", SGLyricsLogName(query),
                       !result ? @"nothing" : result.instrumental ? @"an instrumental"
                       : result.synced ? [NSString stringWithFormat:@"%lu %@ lines", (unsigned long)result.karaokeLines.count, result.wordTimed ? @"word timed" : @"timed"]
                       : [NSString stringWithFormat:@"%lu untimed lines", (unsigned long)result.texts.count]);
@@ -240,9 +240,23 @@ SGLyricsAsk SGLrcLibAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *r
                 bySearch();
                 return;
             }
-            SGLog(@"lrclib: %@ by %@ matched exactly, %@", query.title, query.artist,
+            SGLog(@"lrclib: %@ matched exactly, %@", SGLyricsLogName(query),
                   result.instrumental ? @"instrumental" : result.wordTimed ? @"word timed" : result.synced ? @"timed" : @"untimed");
             done(result);
         });
+    });
+};
+
+// Uploaders dash out swear words in some copies of a song and not in others, and the exact lookup gives one copy. The
+// album is left out: the copies of one album are often one uploader's.
+SGLyricsAsk SGLrcLibCopiesAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *result)) {
+    SGLyricsGetJSON(SGLyricsURL(kSearch, @{@"track_name": query.title, @"artist_name": query.artist}), headers(), ^(id found) {
+        NSMutableArray<NSDictionary *> *whole = [NSMutableArray array];
+        for (NSDictionary *record in matching(found, query)) {
+            id plain = record[@"plainLyrics"];
+            if (![plain isKindOfClass:NSString.class] || SGLyricsMaskedWords([plain componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet])) continue;
+            [whole addObject:record];
+        }
+        resultFor(whole, query.seconds, done);
     });
 };

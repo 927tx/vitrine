@@ -24,6 +24,12 @@ static int sg_failures;
 
 static Preferences *sg_preferences;
 SPTPreferences *SGSpotifyPreferences(void) { return (id)sg_preferences; }
+dispatch_queue_t SGSpotifyPreferencesQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ queue = dispatch_queue_create("preferences", DISPATCH_QUEUE_SERIAL); });
+    return queue;
+}
 
 @interface SPTPlayerTrack ()
 @property (nonatomic, readwrite) id URI;
@@ -46,6 +52,7 @@ static State *sg_state;
 static id<SGPlayerStateObserver> sg_observer;
 static uint64_t sg_epoch = 1;
 static BOOL sg_matches;            // whether the file is the song Spotify plays
+static BOOL sg_seeks;              // the user seeks during each try
 static atomic_int sg_anchors;      // tries to anchor
 
 BOOL SGHidden(NSString *key) { return YES; }
@@ -61,6 +68,7 @@ BOOL SGLosslessPlaying(void) { return NO; }
 NSDictionary *SGLosslessAnchor(NSString *path, double hint, NSString **error) {
     atomic_fetch_add(&sg_anchors, 1);
     if (sg_matches) return @{@"file_seconds": @0};
+    if (sg_seeks) sg_epoch++;
     *error = @"no match (0.100)";
     return nil;
 }
@@ -104,12 +112,20 @@ static SPTPlayerTrack *track(NSString *title, double seconds) {
     return track;
 }
 
-// Whether Spotify's quality is lowered with `next` up next.
-static BOOL lowersFor(SPTPlayerTrack *next) {
+// Puts `next` up next and waits, 10 s at most, for Spotify's quality to be lowered or the user's again.
+static BOOL becomes(SPTPlayerTrack *next, BOOL lowered) {
     sg_state.future = @[next];
     [sg_observer playerStateDidChange:(id)sg_state];
-    spin(0.5);
-    return quality(1, 1);
+    for (int i = 0; i < 1000 && quality(1, 1) != lowered; i++) spin(0.01);
+    return quality(1, 1) == lowered;
+}
+
+// Whether Spotify's quality is lowered with `next` up next. Each starts from the other answer, so it is this song's.
+static BOOL lowersFor(SPTPlayerTrack *next) { return becomes(track(@"nothing", 12), NO) && becomes(next, YES); }
+static BOOL leavesFor(SPTPlayerTrack *next) {
+    if (!becomes(track(@"flac", 12), YES) || !becomes(next, NO)) return NO;
+    spin(0.3);   // and nothing found out later lowers it
+    return !quality(1, 1);
 }
 
 static void checkFiles(NSString *fixtures) {
@@ -125,24 +141,36 @@ static void checkFiles(NSString *fixtures) {
     sg_state.duration = 12;
     spin(0.1);   // Lossless.x starts on the main queue
     CHECK(lowersFor(track(@"flac", 12)), "a FLAC of the next song: lowered");
-    CHECK(!lowersFor(track(@"nothing", 12)), "no file: the user's quality");
+    CHECK(leavesFor(track(@"nothing", 12)), "no file: the user's quality");
     CHECK(lowersFor(track(@"alac", 12)), "an ALAC .m4a: lowered");
-    CHECK(!lowersFor(track(@"aac", 12)), "an AAC .m4a, which cannot take over: not lowered");
-    CHECK(!lowersFor(track(@"flac", 40)), "a FLAC of another length: not lowered");
-    CHECK(!lowersFor(track(@"flac", 0)), "a FLAC of the same title with the song's length not known: not lowered");
+    CHECK(leavesFor(track(@"aac", 12)), "an AAC .m4a, which cannot take over: not lowered");
+    CHECK(leavesFor(track(@"flac", 40)), "a FLAC of another length: not lowered");
+    CHECK(leavesFor(track(@"flac", 0)), "a FLAC of the same title with the song's length not known: not lowered");
 
     // Another master of the song: it plays, the file never matches, and the song comes up again later.
     SPTPlayerTrack *other = track(@"other", 12);
     CHECK(lowersFor(other), "a FLAC of another master, not tried yet: lowered");
     sg_state.track = other;
-    lowersFor(track(@"nothing", 12));
-    for (int i = 0; i < 20 && atomic_load(&sg_anchors) < 3; i++) spin(0.5);
+    becomes(track(@"nothing", 12), NO);
+    for (int i = 0; i < 1000 && atomic_load(&sg_anchors) < 3; i++) spin(0.02);
     spin(0.5);
-    CHECK(atomic_load(&sg_anchors) == 3 && !lowersFor(other), "after %d tries that did not match: not lowered for it again", atomic_load(&sg_anchors));
+    CHECK(atomic_load(&sg_anchors) == 3 && leavesFor(other), "after %d tries that did not match: not lowered for it again", atomic_load(&sg_anchors));
     sg_matches = YES;
     sg_epoch++;
     spin(3);
     CHECK(lowersFor(other), "matched after a seek: lowered again");
+
+    // Tries cut short by the user's seeks say nothing about the file.
+    SPTPlayerTrack *seeked = track(@"alac", 12);
+    sg_matches = NO;
+    sg_seeks = YES;
+    atomic_store(&sg_anchors, 0);
+    sg_state.track = seeked;
+    becomes(track(@"nothing", 12), NO);
+    for (int i = 0; i < 1000 && atomic_load(&sg_anchors) < 3; i++) spin(0.02);
+    spin(0.5);
+    sg_seeks = NO;
+    CHECK(atomic_load(&sg_anchors) >= 3 && lowersFor(seeked), "after %d tries cut short by seeks: the file still counts", atomic_load(&sg_anchors));
 }
 
 int main(int argc, const char *argv[]) {

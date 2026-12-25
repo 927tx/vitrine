@@ -47,6 +47,21 @@ static NSSet<NSString *> *moodWords(void) {
 static NSArray<NSString *> *wordsIn(NSString *text) {
     NSMutableArray *words = [[SGLyricsFoldedText(text ?: @"") componentsSeparatedByString:@" "] mutableCopy];
     [words removeObject:@""];
+    // "los años 80", "aus den 80ern" and "1980s" are the 80s, and "top 50" is not.
+    static NSRegularExpression *decade;
+    static NSSet<NSString *> *before;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        decade = [NSRegularExpression regularExpressionWithPattern:@"^(?:19|20(?!0))?([0-9]0)(s|er|ern)?$" options:0 error:nil];
+        before = setOf(@"los anos annees anni den aus des degli dei dos de");
+    });
+    for (NSUInteger i = 0; i < words.count; i++) {
+        NSString *word = words[i];
+        NSTextCheckingResult *years = [decade firstMatchInString:word options:0 range:NSMakeRange(0, word.length)];
+        if (!years || (![years rangeAtIndex:2].length && !(i && [setOf(@"los anos annees anni den") containsObject:words[i - 1]]))) continue;
+        words[i] = [[word substringWithRange:[years rangeAtIndex:1]] stringByAppendingString:@"s"];
+        while (i && [before containsObject:words[i - 1]]) [words removeObjectAtIndex:--i];
+    }
     return words;
 }
 
@@ -59,9 +74,8 @@ static NSArray<NSString *> *telling(NSString *text) {
     return left.count ? left : words;
 }
 
-// drive and driving, rain and rainy, 90s and 1990s read as one word.
+// drive and driving, rain and rainy read as one word.
 static NSString *stem(NSString *word) {
-    if (word.length == 5 && [word hasSuffix:@"0s"] && ([word hasPrefix:@"19"] || [word hasPrefix:@"20"]) && ![word hasPrefix:@"200"]) return [word substringFromIndex:2];
     for (NSString *end in @[@"ing", @"es", @"s", @"e", @"y"]) if (word.length >= end.length + 3 && [word hasSuffix:end]) return [word substringToIndex:word.length - end.length];
     return word;
 }
@@ -77,11 +91,37 @@ static NSSet<NSString *> *stemsOf(NSString *text) {
     return stems;
 }
 
+// Whether a word is Japanese or Chinese, which have no spaces: it can be several, "90年代の邦ロック".
+static BOOL unspaced(NSString *word) { return [word rangeOfString:@"[\\u3040-\\u30ff\\u3400-\\u9fff]" options:NSRegularExpressionSearch].length > 0; }
+
+// Whether `text` has each part of such a word. The parts are between の and the like, or change from one script to another.
+// Hiragana counts only right after a single kanji, "明る", as 明 alone is in 明日 too, and one on its own is no part of
+// a longer word: 春 is not in 青春. "Song" is no part.
+static BOOL holdsAll(NSString *text, NSString *word) {
+    NSString *folded = SGLyricsFoldedText(text);
+    if (word.length > 1 && [folded containsString:word]) return YES;
+    static NSRegularExpression *parts;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ parts = [NSRegularExpression regularExpressionWithPattern:@"[\\u30a0-\\u30ff]+|[0-9]*[\\u3400-\\u9fff]{2,}|[0-9]*[\\u3400-\\u9fff](?:(?![のをにがはでとも])[\\u3040-\\u309f])?|[a-z0-9]+" options:0 error:nil]; });
+    NSArray<NSTextCheckingResult *> *found = [parts matchesInString:word options:0 range:NSMakeRange(0, word.length)];
+    BOOL one = NO;
+    for (NSTextCheckingResult *part in found) {
+        NSString *piece = [word substringWithRange:part.range];
+        if ([@[@"曲", @"歌", @"音楽"] containsObject:piece]) continue;
+        BOOL kanji = [piece rangeOfString:@"^[\\u3400-\\u9fff]" options:NSRegularExpressionSearch].length && [piece rangeOfString:@"[\\u3400-\\u9fff]{2}" options:NSRegularExpressionSearch].length == 0;
+        NSString *alone = kanji ? [NSString stringWithFormat:@"(?<![\\u3400-\\u9fff])%@%@", piece, piece.length == 1 ? @"(?![\\u3400-\\u9fff&&[^曲歌]])" : @""] : nil;
+        if (![folded rangeOfString:alone ?: piece options:alone ? NSRegularExpressionSearch : 0].length) return NO;
+        one = YES;
+    }
+    return one;
+}
+
 // The part of the request's words that `text` is about, 0 to 1.
 static double fit(NSArray<NSString *> *words, NSString *text) {
     NSSet *stems = stemsOf(text);
     NSUInteger hits = 0;
     for (NSUInteger i = 0; i < words.count; i++) {
+        if (unspaced(words[i])) { hits += holdsAll(text, words[i]); continue; }
         if ([stems containsObject:stem(words[i])] || (i && [stems containsObject:stem([words[i - 1] stringByAppendingString:words[i]])]) ||
             (i + 1 < words.count && [stems containsObject:stem([words[i] stringByAppendingString:words[i + 1]])])) hits++;
     }
@@ -134,16 +174,44 @@ static NSString *after(NSString *pattern, NSString *text) {
 
 #define SOME @"(?:some(?:thing)?|any(?:thing)?|stuff|things?|more|songs?|music|tracks?|tunes?|artists?|bands?|singers?|a|the|good|by|from|other|similar)"
 
+#define TALK @"hey|dj|ok(?:ay)?|please|(?:can|could|will|would) you|i(?:'d| would) (?:like|love)(?: to)?|i (?:want|wanna|need)(?: to)?|let'?s"
+
+// What can stand behind what is to be queued.
+#define THEN @"(?:,? (?:next|please|thanks|thank you|for me|now|after (?:this|that)(?: (?:song|one|track))?))"
+
 SGDJRequest *SGDJRead(NSString *text) {
     SGDJRequest *request = [SGDJRequest new];
     text = [text stringByReplacingOccurrencesOfString:@"’" withString:@"'"];
     text = [text stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" \t\n.,!?\""]];
-    NSString *whole = text;
+    NSString *queued = after(@"^(?:(?:" TALK @"),? )*(?:queue(?: up)?|add|put) (.+?) (?:to|in|into|on|at) (?:the (?:end|back|bottom|top|front|start) of )?(?:(?:the|my|your) )?queue" THEN @"*$", text)
+        ?: after(@"^(?:(?:" TALK @"),? )*queue(?: up)? (.+)$", text) ?: after(@"^(?:(?:" TALK @"),? )*(?:play|put on|add) (.+? after (?:this|that)(?: (?:song|one|track))?" THEN @"*)$", text)
+        ?: after(@"^(?:(?:" TALK @"),? )*add (.+? next" THEN @"*)$", text);
+    NSString *next = queued ? nil : after(@"^(?:(?:" TALK @"),? )*(?:play|put on) (?!(?:the|what'?s) next)(.+? next)(?:,? please)?$", text);
+    if (next) {
+        request.orTitle = next;
+        queued = after(@"^(.+?),? next$", next);
+    }
+    request.queue = queued != nil;
+    NSString *whole = queued ?: text;   // "queue thank u, next" ends as a title does
+    if (queued) text = after(@"^(.+?)" THEN @"+$", queued) ?: queued;
+    if (queued && after(@"^(?:this|that)(?: (?:song|one|track))?(?: again)?$", text)) { request.again = YES; return request; }
+    // What comes after "play" can be a title with a word that is taken off here: "play Start Me Up".
+    NSString *played = after(@"^(?:(?:" TALK @"),? )*play (.+?)(?:,? (?:please|for me))?$", text);
     for (NSString *rest; (rest = after(@"^(?:hey |ok(?:ay)? )?(?:dj|please|(?:can|could|will|would) you|i(?:'d| would) (?:like|love)(?: to)?|i (?:want|wanna|need)(?: to)?|let'?s|hear|listen to|"
-                                       @"give me|get me|play(?: me)?|put on|throw on|queue(?: up)?|start|switch to|change (?:it )?to|make it|how about|what about)(?:,|\\b)\\s+", text)); ) text = rest;
+                                       @"give me|get me|play(?: me)?|put on|throw on|start|switch to|change (?:it )?to|make it|how about|what about)(?:,|\\b)\\s+", text)); ) text = rest;
     text = after(@"^(.+?),? (?:please|for me|now)$", text) ?: text;
 
-    if (![text isEqualToString:whole]) request.title = whole;
+    if (![text isEqualToString:whole]) request.title = [played isEqualToString:text] ? whole : played ?: whole;
+    NSString *title = played ?: whole;
+    // "Songs by No Doubt" leaves nobody out.
+    NSString *named = after(@"^(?:" SOME @" )*(?:by|from|like|similar to) ((?:no|not|without|less|minus) (?!.*\\b(?:no|not|without|except|less|minus)\\b).+)$", text);
+    if (named) {
+        request.like = after(@"^(?:" SOME @" )*(like|similar to) ", text) != nil;
+        request.artist = !request.like;
+        request.words = named;
+        request.title = title;
+        return request;
+    }
     text = [text stringByReplacingOccurrencesOfString:@"\\b(?:with(?:out| no)|no) (?:any )?(?:lyrics|words|vocals|singing)\\b" withString:@"instrumental" options:NSRegularExpressionSearch | NSCaseInsensitiveSearch range:NSMakeRange(0, text.length)];
 
     // Left out: "hip hop but no Drake", "no Drake".
@@ -151,7 +219,7 @@ SGDJRequest *SGDJRead(NSString *text) {
     NSString *without = after(@"\\b(?:no|not|without|except(?: for)?|less|minus)(?: more| any)?(?: (?:songs|music|anything|stuff))?(?: (?:by|from))? (.+)$", text);
     if (without.length) {
         request.without = without;
-        request.title = whole;
+        request.title = title;
         text = after(@"^(.*?),?(?: ?\\b(?:but|and|with|just))? ?\\b(?:no|not|without|except(?: for)?|less|minus)(?: more| any)? ", [text stringByAppendingString:@" "]) ?: text;
         if (!all(wordsIn(text), emptyWords()) && text.length) request.words = text;
         if (!request.words) return request;
@@ -164,12 +232,17 @@ SGDJRequest *SGDJRead(NSString *text) {
     dispatch_once(&once, ^{
         kinds = @{@"^(?:some(?:thing)?|any(?:thing)?|discover)? ?(?:brand )?(?:new|fresh|different|unfamiliar)(?: (?:music|songs?|stuff|things?|artists?|releases?))?(?: for me)?$": @(SGDJKindNew),
                   @"^(?:discover|(?:something|songs|music) i (?:have ?nt|have not|dont|do not) (?:heard|know).*)$": @(SGDJKindNew),
-                  @"^(?:my (?:music|songs|favou?rites?(?: (?:songs|music))?|likes|top songs|usual)|(?:something|songs|music|stuff)(?: that)? (?:familiar|i (?:already )?(?:like|love|know)))$": @(SGDJKindFamiliar),
+                  @"^(?:my (?:music|songs|favou?rites?(?: (?:songs|music))?|top songs|usual)|(?:something|songs|music|stuff)(?: that)? (?:familiar|i (?:already )?(?:like|love|know)))$": @(SGDJKindFamiliar),
                   @"^(?:the )?(?:top|biggest|latest|current|popular|todays?)? ?(?:hits|charts?|popular)(?: (?:songs|music|right now|today))?$|^(?:whats|something|songs) (?:popular|trending)(?: right now)?$": @(SGDJKindPopular)};
         changes = @{@"slower": @"slow", @"faster": @"fast", @"calmer": @"calm", @"happier": @"happy", @"sadder": @"sad", @"louder": @"loud", @"softer": @"soft", @"heavier": @"heavy",
                     @"darker": @"dark", @"mellower": @"mellow", @"older": @"old", @"newer": @"new", @"angrier": @"angry", @"livelier": @"energetic", @"quieter": @"calm", @"chiller": @"chill"};
     });
-    if (!plain.length || after(@"^(?:surprise me|(?:any|some)(?:thing|thing else)?|whatever|random|you (?:pick|choose|decide)|music|songs?|next)$", plain)) { request.words = request.title = nil; return request; }
+    if (!plain.length || after(@"^(?:surprise me|(?:any|some)(?:thing|thing else)?|whatever|random|you (?:pick|choose|decide)|(?:(?:some|any|more|a|another) )?(?:music|songs?)|next)$", plain)) { request.words = request.title = nil; return request; }
+    if (after(@"^(?:shuffle )?(?:(?:some |something |songs |music )?(?:from |of |in )?(?:my |the )?(?:liked|saved) (?:songs|music|tracks)(?: playlist)?|my likes|(?:the |some )?(?:songs|music|tracks) i(?: ?ve| have)? liked)$", plain)) {
+        request.liked = YES;
+        request.words = request.title = nil;
+        return request;
+    }
     for (NSString *pattern in kinds) if (after(pattern, plain)) { request.kind = kinds[pattern]; request.title = nil; return request; }
 
     NSString *more = after(@"^(?:(?:something|anything|music|songs|a (?:bit|little)|even|much) )*(?:more )(?!like |than )(.+)$", plain) ?: after(@"^(?:(?:something|anything|music|songs|a (?:bit|little)|even|much) )*(\\S+er)$", plain);
@@ -184,7 +257,7 @@ SGDJRequest *SGDJRead(NSString *text) {
     NSString *by = after(@"^(?:" SOME @" )*(?:songs?|music|tracks?|something|anything|stuff|hits|more) (?:by|from) (?!the (?:\\d|movie|film|show))(.+)$", text);
     if (like.length) {
         request.like = YES;
-        request.title = whole;
+        request.title = title;
         text = after(@"^(.+?),? but .+$", like) ?: like;
         if (after(@"^(?:this|that)(?: (?:song|one|track|artist))?$", text)) { request.playing = YES; request.title = nil; return request; }
     } else if (by.length) {
@@ -192,6 +265,7 @@ SGDJRequest *SGDJRead(NSString *text) {
         text = by;
     } else if (after(@"^(?:some|a|more) ", text).length) {
         text = after(@"^(?:some|a|more) ", text);
+        if (!all(telling(text), moodWords()) && !after(@"\\b(christmas carols?)$", text)) request.title = title;   // "A Thousand Miles", but not "a love song"
     }
     NSString *album = after(@"^(?:the )?album (.+)$", text);
     request.album = album != nil;
@@ -242,6 +316,8 @@ static NSArray<SGDJFound *> *top(NSArray<SGDJFound *> *found) { return [found su
 SGDJFound *SGDJArtistNamed(NSString *words, NSArray<SGDJFound *> *found) {
     if (all(telling(words), moodWords())) return nil;
     for (SGDJFound *one in top(found)) if (isA(one, @"artist") && [bare(one.name) isEqualToString:bare(words)]) return one;
+    NSString *less = after(@"^(?:los|las|os|as|les|die|den|i|gli|le) (.+)$", words);   // "los Beatles"
+    if (less) for (SGDJFound *one in top(found)) if (isA(one, @"artist") && [bare(one.name) isEqualToString:bare(less)]) return one;
     for (SGDJFound *one in top(found)) if (isA(one, @"artist")) return near(words, one.name) ? one : nil;
     return nil;
 }
@@ -269,7 +345,7 @@ static SGDJChoice *artistChoice(SGDJFound *artist, BOOL like) {
 }
 
 static SGDJChoice *workChoice(SGDJFound *work, BOOL like) {
-    if (isA(work, @"album")) return choice(SGDJHeardAlbum, SGLyricsBareTitle(work.name), @[like ? SGDJStation(work.uri) : work.uri]);
+    if (isA(work, @"album")) return choice(like ? SGDJHeardLike : SGDJHeardAlbum, SGLyricsBareTitle(work.name), @[like ? SGDJStation(work.uri) : work.uri]);   // its radio is no album
     // Its artist's radio keeps closer to it than its own, which soon plays what the listener always does.
     SGDJChoice *made = choice(like ? SGDJHeardLike : SGDJHeardSong, SGLyricsBareTitle(work.name), @[SGDJStation(work.artist ?: work.uri)]);
     if (!like) made.first = work.uri;
@@ -321,8 +397,43 @@ static SGDJChoice *playlistChoice(NSString *text, NSArray<SGDJFound *> *found, N
     return made;
 }
 
+NSArray<SGDJFound *> *SGDJPlayedFirst(NSArray<SGDJFound *> *found, NSString *title, BOOL (^plays)(SGDJFound *)) {
+    NSString *wanted = bare(title);
+    NSIndexSet *titled = [found indexesOfObjectsPassingTest:^BOOL(SGDJFound *one, NSUInteger i, BOOL *stop) { return isA(one, @"track") && [bare(SGLyricsBareTitle(one.name)) isEqualToString:wanted]; }];
+    NSUInteger known = [found indexOfObjectAtIndexes:titled options:0 passingTest:^BOOL(SGDJFound *one, NSUInteger i, BOOL *stop) { return plays(one); }];
+    if (known == NSNotFound || known == titled.firstIndex) return found;
+    NSMutableArray<SGDJFound *> *sorted = [found mutableCopy];
+    [sorted removeObjectAtIndex:known];
+    [sorted insertObject:found[known] atIndex:titled.firstIndex];
+    return sorted;
+}
+
+// A work with its artist: "Ohne dich von Rammstein", "Ohne dich Rammstein", "米津玄師のLemon".
+static BOOL credited(NSString *text, NSString *title, SGDJFound *work) {
+    NSString *all = SGLyricsFoldedText(text), *name = SGLyricsFoldedText(title);
+    if (!name.length) return NO;
+    for (NSString *artist in work.artists) {
+        NSString *by = SGLyricsFoldedText(artist);
+        if ([all isEqualToString:[NSString stringWithFormat:@"%@の%@", by, name]]) return YES;
+        if (![all hasPrefix:[name stringByAppendingString:@" "]]) continue;
+        NSString *rest = [all substringFromIndex:name.length + 1], *who = after(@"^(?:by|del?|de la|d[oa]s?|des|du|di|dei|degli|della|von|vom) (.+)$", rest);
+        if ([rest isEqualToString:by] || (who && near(who, artist)) || [rest isEqualToString:[@"d" stringByAppendingString:by]] || [rest isEqualToString:[@"d " stringByAppendingString:by]]) return YES;
+    }
+    return NO;
+}
+
 SGDJChoice *SGDJTitled(NSString *title, NSArray<SGDJFound *> *found) {
-    for (SGDJFound *one in top(found)) if (isWork(one) && [bare(SGLyricsBareTitle(one.name)) isEqualToString:bare(title)]) return workChoice(one, NO);
+    // Verbs that a title can begin with, in both: "Play No Games" is asked for as "No Games", and "put on Start Me Up" is no title.
+    NSString *less = after(@"^(?:(?:" TALK @"),? )*(?:put on|throw on|hear|listen to) (.+?)(?:,? (?:please|for me))?$", title);
+    if (less && all(telling(less), moodWords())) less = nil;
+    // An artist goes before an album of the same name: "put on Taylor Swift".
+    if (less) for (SGDJFound *one in top(found)) if (isA(one, @"artist") && [bare(one.name) isEqualToString:bare(less)]) return artistChoice(one, NO);
+    for (SGDJFound *one in top(found)) {
+        NSString *name = isWork(one) ? SGLyricsBareTitle(one.name) : nil, *rest = name ? after(@"^(?:play|pon|toca|mets|joue|spiel|metti|suona) (.+)$", name) : nil;
+        if (name && (credited(title, name, one) || (rest && credited(title, rest, one)) || (less && credited(less, name, one)))) return workChoice(one, NO);
+        if (name && ([bare(name) isEqualToString:bare(title)] || (rest && [bare(rest) isEqualToString:bare(title)]) || (less && [bare(name) isEqualToString:bare(less)]))) return workChoice(one, NO);
+        if (isA(one, @"artist") && [bare(one.name) isEqualToString:bare(title)]) return artistChoice(one, NO);   // "No Doubt", "Sin Bandera"
+    }
     return nil;
 }
 
@@ -331,7 +442,7 @@ static SGDJChoice *choose(SGDJRequest *request, NSArray<SGDJFound *> *found, NSA
     NSString *text = request.words;
     if (!text.length) return nil;
     BOOL like = request.like;
-    if (!request.artist && !request.album && !like && all(telling(text), moodWords())) return playlistChoice(text, found, mixes, 0.5);
+    if (!request.artist && !request.album && !like && (request.mood || all(telling(text), moodWords()))) return playlistChoice(text, found, mixes, 0.5);
 
     // "Work by Rihanna": the title before "by", the artist after it.
     NSString *title = after(@"^(.+?) by .+$", text), *by = after(@"^.+? by (.+)$", text);
@@ -340,12 +451,18 @@ static SGDJChoice *choose(SGDJRequest *request, NSArray<SGDJFound *> *found, NSA
         for (NSString *artist in work.artists) if (near(by, artist)) return workChoice(work, like);
     }
 
+    for (SGDJFound *work in top(found)) if (isWork(work) && credited(text, SGLyricsBareTitle(work.name), work)) return workChoice(work, like);
     SGDJFound *artist = SGDJArtistNamed(text, found);
     if (artist && !request.album && ([bare(artist.name) isEqualToString:bare(text)] || request.artist || artist == found.firstObject)) return artistChoice(artist, like);
     NSMutableArray<SGDJFound *> *several = [NSMutableArray array];
-    NSArray<NSString *> *parts = [[text stringByReplacingOccurrencesOfString:@"(?:,? and | & |, | x | plus )" withString:@"\n" options:NSRegularExpressionSearch | NSCaseInsensitiveSearch
-                                                                      range:NSMakeRange(0, text.length)] componentsSeparatedByString:@"\n"];
-    for (NSString *part in parts) for (SGDJFound *one in found) if (isA(one, @"artist") && [bare(one.name) isEqualToString:bare(part)]) { [several addObject:one]; break; }
+    NSArray<NSString *> *parts = nil;
+    // The other languages' "and" only in lower case and when the English one does not do: "Eazy E and Ice Cube", "Rodrigo y Gabriela".
+    for (NSString *between in @[@"(?i:,? and | & |, | x | plus )", @"(?:,? and | y a | y | e | et | und | & |と|, | x | plus )"]) {
+        if (parts.count > 1 && several.count == parts.count) break;
+        [several removeAllObjects];
+        parts = [[text stringByReplacingOccurrencesOfString:between withString:@"\n" options:NSRegularExpressionSearch range:NSMakeRange(0, text.length)] componentsSeparatedByString:@"\n"];
+        for (NSString *part in parts) for (SGDJFound *one in found) if (isA(one, @"artist") && [bare(one.name) isEqualToString:bare(part)]) { [several addObject:one]; break; }
+    }
     if (parts.count > 1 && several.count == parts.count) {
         SGDJChoice *made = artistChoice(several[0], like);
         made.name = [[several valueForKey:@"name"] componentsJoinedByString:@", "];
@@ -381,6 +498,29 @@ NSString *SGDJNameSaid(NSArray<NSString *> *names, NSString *said) {
     return nil;
 }
 
+SGDJChoice *SGDJBestToQueue(SGDJHearing *hearing) {
+    SGDJRequest *request = hearing.request;
+    if (!request.like && !request.artist && !request.album && !request.mood && !all(telling(request.words), moodWords())) {
+        SGDJFound *named;   // the first of the name
+        for (SGDJFound *one in top(hearing.found)) {
+            if (isA(one, @"playlist") || ![bare(SGLyricsBareTitle(one.name)) isEqualToString:bare(request.words)]) continue;
+            if (isA(one, @"track")) return workChoice(one, NO);
+            named = named ?: one;
+            if (isA(one, @"artist")) break;   // Spotify puts it before a song: "queue Drake"
+        }
+        if (named) return isWork(named) ? workChoice(named, NO) : artistChoice(named, NO);
+    }
+    return SGDJBest(hearing, NSSet.set);
+}
+
+NSArray<NSString *> *SGDJSongsToQueue(SGDJChoice *choice, NSArray<NSString *> *songs, NSArray<NSString *> *recent) {
+    if (choice.first) return @[choice.first];
+    if (choice.heard == SGDJHeardAlbum) return songs;
+    SGDJSource *source = [SGDJSource new];
+    source.tracks = songs;
+    return SGDJPickAsked(source, recent, NSSet.set, SGDJQueuedMost);
+}
+
 // `found` without what was tried: a source itself, its radio, or a work whose artist's radio was.
 static NSArray<SGDJFound *> *untried(NSArray<SGDJFound *> *found, NSSet<NSString *> *tried) {
     if (!tried.count) return found;
@@ -414,4 +554,21 @@ SGDJChoice *SGDJBest(SGDJHearing *hearing, NSSet<NSString *> *tried) {
     SGDJChoice *made = choice(SGDJHeardPlaylists, request.words, sources.array);
     made.lists = lists;
     return made;
+}
+
+SGDJChoice *SGDJBestAndMore(SGDJHearing *hearing, NSSet<NSString *> *tried) {
+    SGDJChoice *best = SGDJBest(hearing, tried);
+    if (best.heard != SGDJHeardPlaylists || !best) return best;
+    SGDJChoice *next = SGDJBest(hearing, [tried ?: NSSet.set setByAddingObjectsFromArray:best.sources]);
+    if (next.heard == SGDJHeardPlaylists && (best.loose || !next.loose)) best.more = next.sources;
+    return best;
+}
+
+NSArray<NSString *> *SGDJFollowing(SGDJChoice *choice, NSArray<NSString *> *set) {
+    enum { kRadios = 3 };
+    NSMutableOrderedSet<NSString *> *all = [NSMutableOrderedSet orderedSetWithArray:choice.more ?: @[]];
+    if (choice && (choice.heard == SGDJHeardArtist || choice.heard == SGDJHeardAlbum)) for (NSString *source in choice.sources) [all addObject:SGDJStation(source)];
+    for (NSString *song in [set subarrayWithRange:NSMakeRange(0, MIN(set.count, (NSUInteger)kRadios))]) [all addObject:SGDJStation(song)];
+    [all minusSet:[NSSet setWithArray:choice.sources ?: @[]]];
+    return all.array;
 }

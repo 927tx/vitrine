@@ -1,7 +1,8 @@
 // The Sing page (Sing on Mod Settings' main page, and Lyrics > Karaoke), under either look: the card at its top
 // (SGSingCard.m: the song, what Sing is doing, the vocals and the rest traced live, play and pause, the vocals'
 // level and its three stops), Sing's switch, which turns the mic on and off at once, Ignore heat warnings, the voice
-// model (SGSingModelPicker.m: Best quality, Light, Instruments or Combined, its download and its removal), the
+// model (SGSingModelPicker.m: Best quality, Light, Instruments or Combined, its download and its removal), what is
+// saved of the songs sung before (SGSingCache.h), its size and its removal, the
 // drums', the bass's and the rest's levels with Instruments or Combined, a link to Stage (StageSettings.m), and Runs on under
 // Advanced. While the page is on screen with Spotify in front, the card's reads of its lines keep Sing separating
 // the playing song even at As sung, where it otherwise rests (SGSingReadLevels), so what the card shows and what
@@ -11,6 +12,7 @@
 #import "Settings/SGPageStyle.h"
 #import "Shared/Lyrics/Lyrics.h"
 #import "Sing.h"
+#import "SGSingCache.h"
 #import "SGSingModelPicker.h"
 
 UIView *SGSingCardView(void);   // SGSingCard.m
@@ -42,11 +44,27 @@ BOOL SGSingButtonShown(void) {
     return SGFlag(SGKeySingButton, SGSingOSSupported());
 }
 
+// What was found in the songs sung before (SGSingCache.h), deleted by a tap.
+static SGModRow *savedRow(void) {
+    return SGStatActionRow(@"Saved Karaoke", @"Songs you sang before start sooner and use less battery",
+                           ^NSString *{ return SGSingCacheSummary(); }, ^{
+        if ([SGSingCacheSummary() isEqualToString:@"None"]) return;
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Delete saved Karaoke?")
+            message:SGL(@"The voice model works through each song again the next time you sing it. Your songs in Spotify stay.") preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Delete") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+            SGSingForgetSongs();
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+        SGPresentDark(alert);
+        [SGTopController() presentViewController:alert animated:YES completion:nil];
+    });
+}
+
 UIViewController *SGSingSettingsPage(void) {
     SGModRow *sing = SGOptionRow(@"Karaoke", nil, SGKeySing);
     sing.changed = ^(BOOL on) { SGSetSingOn(on); };
     // Only the redesign's lyrics have the mic.
-    SGModRow *button = SGSwitchRow(@"Toggle from lyrics", @"The mic in the corner of the lyrics", SGKeySingButton);
+    SGModRow *button = SGFormerly(SGSwitchRow(@"Karaoke button in the lyrics", @"The mic in the corner of the lyrics", SGKeySingButton), @"Toggle from lyrics");
     button.defaultOn = SGSingOSSupported();
     button.changed = ^(BOOL on) { [NSNotificationCenter.defaultCenter postNotificationName:SGSingButtonDidChangeNotification object:nil]; };
     button.visible = ^BOOL { return SGRedesignedUIStored(); };
@@ -75,10 +93,10 @@ UIViewController *SGSingSettingsPage(void) {
         row.visible = ^BOOL { return SGStagePartsApart(); };
         return row;
     };
-    SGModRow *part = SGChoiceRow(@"Your part", nil, SGKeySingPart, @[@"All vocals", @"First singer", @"Second singer"], 0);
+    SGModRow *part = SGPickRow(@"Your part", nil, SGKeySingPart, @[@"All vocals", @"First singer", @"Second singer"], 0);
     part.choiceNotes = @[@"The vocals go down for the whole song", @"The singer heard first goes down for you, and the other stays",
                          @"The singer heard second goes down for you, and the other stays"];
-    part.choiceFooter = @"For duets whose lyrics say who sings each line. Lines everyone sings count as yours, and any other song plays as with All vocals.";
+    part.info = @"For duets whose lyrics say who sings each line. Lines everyone sings count as yours, and any other song plays as with All vocals.";
     part.chosen = ^(NSInteger index) { SGSingPartChanged(); };
     SGModRow *backing = SGOptionRow(@"Keep backing vocals", @"They come back between the lines you sing", SGKeySingKeepBacking);
     SGModRow *breaks = SGOptionRow(@"Rest in long breaks", @"Less heat and battery, but singing the lyrics leave out is heard there", SGKeySingBreaks);
@@ -91,9 +109,9 @@ UIViewController *SGSingSettingsPage(void) {
     stage.value = ^NSString *{ return SGStageOn() ? @"On" : @"Off"; };
     // A fact about the iPhone, which does not change while the page shows.
     stage.visible = ^BOOL { return SGSingOSSupported(); };
-    SGModRow *units = SGChoiceRow(@"Runs on", nil, SGKeySingComputeUnits, SGSingComputeUnitNames(), 0);
+    SGModRow *units = SGPickRow(@"Runs on", nil, SGKeySingComputeUnits, SGSingComputeUnitNames(), 0);
     units.choiceNotes = @[@"The Neural Engine, the fastest, with the CPU while it loads", @"Slower and warmer, and a little less memory"];
-    units.choiceFooter = @"Karaoke loads the voice model on the CPU first and starts with it. On Automatic a second copy then loads on "
+    units.info = @"Karaoke loads the voice model on the CPU first and starts with it. On Automatic a second copy then loads on "
                          @"the Neural Engine and takes over, in the background too. The iPhone prepares it the first time after Vitrine "
                          @"is installed or updated, for a minute or so, and Karaoke runs on the CPU until then, unless Prepare after "
                          @"updates did it already. If it does not load, "
@@ -109,6 +127,8 @@ UIViewController *SGSingSettingsPage(void) {
         SGNotedSection(@"Voice model", @[model],
                        @"Each model is downloaded and kept on its own, and Karaoke needs only the chosen one. Combined runs both Best quality and Instruments. A switch takes effect "
                        @"without restarting Spotify: the model loads in a few seconds, and the song plays as it is until it is in."),
+        SGNotedSection(nil, @[savedRow()],
+                       @"Keeps what the voice model found in each song, not its sound. Past 500 MB, the songs not sung for longest go."),
         SGNotedSection(@"Instruments", @[instrument(@"Drums", SGKeySingDrums), instrument(@"Bass", SGKeySingBass), instrument(@"Other", SGKeySingOther)],
                        @"How loud each part plays while Karaoke is on: 0% takes it out, 100% leaves it as recorded. Other is "
                        @"everything but the vocals, the drums and the bass."),

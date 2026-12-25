@@ -32,7 +32,9 @@ static void get(NSString *path, NSDictionary<NSString *, NSString *> *query, voi
     [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         SGLyricsNoteReply(response, error);
         id root = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-        if (error || !root) SGLog(@"netease: %@ failed: status %ld, error %@", path, (long)[(NSHTTPURLResponse *)response statusCode], error);
+        if (error || !root) SGLog(@"netease: %@ failed: status %ld, error %@", path, (long)[(NSHTTPURLResponse *)response statusCode], SGErrorCode(error));
+        id code = [root isKindOfClass:NSDictionary.class] ? root[@"code"] : nil;
+        if (!root || ([code isKindOfClass:NSNumber.class] && [code integerValue] != 200)) SGLyricsNoteRefusal(@"netease");
         dispatch_async(dispatch_get_main_queue(), ^{ done([root isKindOfClass:NSDictionary.class] ? root : nil); });
     }] resume];
 }
@@ -141,7 +143,7 @@ SGLyricsAsk SGNetEaseAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *
             [ids addObject:stringIn(song[@"id"])];
             if (ids.count >= kTriedSongs) break;
         }
-        if (!ids.count) SGLog(@"netease: no recording of %@ by %@ within %lds of %lds among %lu", title, lead, (long)kLengthSlack, (long)seconds, (unsigned long)([songs isKindOfClass:NSArray.class] ? [songs count] : 0));
+        if (!ids.count) SGLog(@"netease: no recording of %@ within %lds of %lds among %lu", SGLyricsLogName(query), (long)kLengthSlack, (long)seconds, (unsigned long)([songs isKindOfClass:NSArray.class] ? [songs count] : 0));
         tryLyrics(ids, 0, answer);
     });
 };

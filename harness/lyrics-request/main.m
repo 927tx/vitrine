@@ -33,14 +33,19 @@ __attribute__((constructor)) static void underneath(void) {
 
 static NSDictionary *sg_artwork;
 void SGNowPlayingSetExtras(NSString *owner, NSDictionary *extras, NSString *title) { sg_artwork = extras; }
+NSNotificationName const SGNowPlayingCoverDidChangeNotification = @"SGNowPlayingCoverDidChange";
+UIImage *SGNowPlayingCover(NSString *title, NSString **mark) { return nil; }   // no song here has a cover
 
 #pragma mark - the player
 
 @implementation SPTPlayerTrack {
 @public
-    NSString *_title;
+    NSString *_title, *_name;
+    NSDictionary *_metadata;
 }
-- (NSString *)trackTitle { return _title; }
+- (NSDictionary *)metadata { return _metadata; }
+- (NSString *)trackTitle { return _name ?: _title; }
+- (NSString *)artistName { return @"Artist"; }
 - (id)URI { return [@"spotify:track:" stringByAppendingString:_title]; }
 @end
 
@@ -53,6 +58,7 @@ void SGNowPlayingSetExtras(NSString *owner, NSDictionary *extras, NSString *titl
 - (BOOL)isPaused { return NO; }
 - (double)position { return CFAbsoluteTimeGetCurrent() - _since; }
 - (double)playbackSpeed { return 1; }
+- (double)duration { return 200; }
 @end
 
 // KaraokeSource.x hooks this one's -state, and the loader's callbacks below.
@@ -156,9 +162,18 @@ NSString *SGLocalFileLyricsKey(NSString *uri) { return nil; }
 SGLyricsResult *SGImportedLRCFor(NSString *track, NSString *title, NSString *artist) { return nil; }
 SGLyricsProvider *SGLyricsProviderFor(NSString *key) { return nil; }
 void SGLyricsPrefetch(NSString *track) {}
-// The sources are sure of "none" for the song named so, and could not say for any other.
-id SGLyricsKeptAnswer(NSString *track) { return [track isEqualToString:@"surely none"] ? NSNull.null : nil; }
+static NSMutableArray<NSString *> *sg_playing;   // the names the sources were told the track plays under
+void SGLyricsPlaying(NSString *trackID, SPTPlayerTrack *track) {
+    if (!sg_playing) sg_playing = [NSMutableArray array];
+    [sg_playing addObject:track.trackTitle];
+}
+void SGLyricsNoteTrackNames(NSString *track, NSString *title, NSString *artist) {}
+// The sources are sure of "none" for the songs named so, until they let that go, and could not say for any other.
+static BOOL sg_noneLetGo;
+id SGLyricsKeptAnswer(NSString *track) { return !sg_noneLetGo && [track hasPrefix:@"surely none"] ? NSNull.null : nil; }
 void SGLyricsRestoreKept(NSString *track, id kept) {}
+void SGLyricsCacheDropNone(NSString *track) {}
+BOOL SGLyricsFetching(NSString *track) { return NO; }
 void SGLyricsSetCredit(NSString *track, NSString *credit) {}
 void SGLyricsNotesEmptied(void) {}
 BOOL SGLyricsReplyFailed(NSURLResponse *response, NSError *error) { return error != nil; }
@@ -187,6 +202,11 @@ static void check(BOOL ok, NSString *what) {
 
 static void pass(NSTimeInterval seconds) { [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]]; }
 
+// Runs until `done`, for what comes as soon as it can: 2 s at most, well under the 5 s after which a reader looks again.
+static void until(BOOL (^done)(void)) {
+    for (int i = 0; i < 200 && !done(); i++) pass(0.01);
+}
+
 static NSArray<SGKaraokeLine *> *song(void) {
     NSMutableArray<NSNumber *> *starts = [NSMutableArray array];
     NSMutableArray<NSString *> *texts = [NSMutableArray array];
@@ -195,6 +215,18 @@ static NSArray<SGKaraokeLine *> *song(void) {
         [texts addObject:[NSString stringWithFormat:@"la %ld la la", (long)i]];
     }
     return SGKaraokeEstimatedLines(starts, texts);
+}
+
+// The player reports the track playing again, as another object, under a name of its own.
+static void reports(NSString *title, NSString *name) {
+    SPTPlayerTrack *track = [SPTPlayerTrack new];
+    track->_title = title;
+    track->_name = name;
+    SPTPlayerState *state = [SPTPlayerState new];
+    state->_track = track;
+    state->_since = CFAbsoluteTimeGetCurrent();
+    sg_state = state;
+    [[SPTEsperantoPlayer new] state];
 }
 
 static void play(NSString *title) {
@@ -237,7 +269,7 @@ static void checkOutputs(void) {
     play(@"output");
     sg_answer = song();
     check(SGKaraokeDelayMs() == 1050, @"one with it has that, and the song's offset on top");
-    pass(2.5);
+    pass(2.3);
     NSString *late = sg_system[MPMediaItemPropertyArtist];
     playOn(@"speaker");
     pass(0.1);
@@ -268,7 +300,7 @@ static void checkUnsure(void) {
     SGKaraokeRequestLyrics(@"surely none");
     check(sg_asked == 0, @"a song that surely has none is not asked for again");
     SGKaraokeRequestLyrics(@"unsure");
-    pass(0.5);
+    until(^{ return shown(); });
     check(sg_asked == 1 && shown(), @"one that a source could not say for is, after 10 s");
     SGKaraokeKeepLines(@"timed", song());   // in once the look below is out, before its answer
     play(@"timed");
@@ -276,6 +308,94 @@ static void checkUnsure(void) {
     pass(0.5);
     check(SGKaraokeLinesTiming(SGKaraokeLinesForTrack(@"timed")) == SGKaraokeTimingLine && !SGKaraokeLooking(@"timed"),
           @"plain text of the sources does not replace timed lines kept meanwhile");
+    sg_spotifyHasNone = NO;
+}
+
+// A setting changed: the lines kept go, but for the ones picked, and the song playing alone is asked for again.
+static void checkAskAll(void) {
+    play(@"other");
+    sg_answer = song();
+    SGKaraokeRequestLyrics(@"other");
+    SGKaraokeRequestLyrics(@"picked");
+    until(^{ return (BOOL)(SGKaraokeLinesForTrack(@"other") && SGKaraokeLinesForTrack(@"picked")); });
+    play(@"now");
+    sg_answer = song();
+    SGKaraokeRequestLyrics(@"now");
+    until(^{ return (BOOL)(SGKaraokeLinesForTrack(@"now") != nil); });
+    sg_asked = 0;
+    NSArray<SGKaraokeLine *> *before = SGKaraokeLinesForTrack(@"now");
+    sg_answer = song();
+    SGKaraokeAskAllAgain([NSSet setWithObject:@"picked"]);
+    check(before && !SGKaraokeLinesForTrack(@"now") && !SGKaraokeLinesForTrack(@"other") && SGKaraokeLinesForTrack(@"picked"),
+          @"after a change of setting only the picked lines stay");
+    until(^{ return (BOOL)(SGKaraokeLinesForTrack(@"now") != nil); });
+    pass(0.3);   // no other look follows
+    check(sg_asked == 1 && SGKaraokeLinesForTrack(@"now") && SGKaraokeLinesForTrack(@"now") != before && !SGKaraokeLinesForTrack(@"other"),
+          [NSString stringWithFormat:@"and the song playing alone is asked for again: %ld looks", (long)sg_asked]);
+
+    // One found to have none is asked for again only once the sources let that answer go, as their order changes.
+    sg_spotifyHasNone = YES;
+    sg_answer = nil;
+    SGKaraokeRequestLyrics(@"surely none, too");
+    pass(1);
+    sg_asked = 0;
+    SGKaraokeAskAllAgain(nil);
+    SGKaraokeRequestLyrics(@"surely none, too");
+    check(sg_asked == 1, [NSString stringWithFormat:@"a song without lyrics stays so while the sources say it: %ld looks", (long)sg_asked]);
+    sg_noneLetGo = YES;
+    pass(1);
+    sg_asked = 0;
+    SGKaraokeAskAllAgain(nil);
+    SGKaraokeRequestLyrics(@"surely none, too");
+    check(sg_asked == 2, [NSString stringWithFormat:@"and is asked for again once they do not: %ld looks", (long)sg_asked]);
+    sg_noneLetGo = sg_spotifyHasNone = NO;
+}
+
+static void playVideo(NSString *name, NSString *length) {
+    SPTPlayerTrack *video = [SPTPlayerTrack new];
+    video->_title = name;
+    video->_metadata = @{@"media.type": @"video", @"duration": length, @"requested_uri": [@"spotify:track:" stringByAppendingString:name],
+                         @"audio_association": @"spotify:track:song"};
+    SPTPlayerState *state = [SPTPlayerState new];
+    state->_track = video;
+    sg_state = state;
+    sg_answer = nil;
+    [[SPTEsperantoPlayer new] state];
+    pass(0.3);
+}
+
+// A music video that nothing has lyrics for has its song's: with their times when the two are as long, without them when
+// they are not. Lines of the video's own stand over those.
+static void checkVideo(void) {
+    sg_spotifyHasNone = YES;
+    SPTPlayerTrack *audio = [SPTPlayerTrack new];
+    audio->_title = @"song";
+    audio->_metadata = @{@"media.type": @"audio", @"duration": @"200000"};
+    SGKaraokeRememberTrack(audio, @"song");
+    SGKaraokeKeepLines(@"song", song());
+    pass(0.1);
+    for (NSString *length in @[@"201000", @"217000"]) {
+        NSString *name = [@"video of " stringByAppendingString:length];
+        playVideo(name, length);
+        NSArray<SGKaraokeLine *> *lines = SGKaraokeLinesForTrack(name);
+        BOOL timed = SGKaraokeLinesTiming(lines) != SGKaraokeTimingNone;
+        check(lines.count == 40 && [SGKaraokeLinesTrack(name) isEqualToString:@"song"] && timed == [length isEqualToString:@"201000"] && lines == SGKaraokeLinesForTrack(name),
+              [NSString stringWithFormat:@"a %@ ms has the lines of its song of 200000 ms, %@", name, timed ? @"timed" : @"untimed"]);
+    }
+    NSArray<SGKaraokeLine *> *own = song();
+    SGKaraokeKeepLines(@"video of 217000", own);
+    pass(0.1);
+    check(SGKaraokeLinesForTrack(@"video of 217000") == own && [SGKaraokeLinesTrack(@"video of 217000") isEqualToString:@"video of 217000"], @"and its own once they come");
+    // Asked again, as after a change of the sources' order: the song's are asked for though the video plays.
+    SGKaraokeAskAllAgain(nil);
+    sg_answer = song();
+    until(^{ return (BOOL)(SGKaraokeLinesForTrack(@"song") != nil); });
+    check(SGKaraokeLinesForTrack(@"song") != nil, @"the song's lines are asked for again while its video plays");
+    // Spotify's own for a video have no times, and do not take the place of times that fit.
+    playVideo(@"video of 201000", @"201000");
+    SGKaraokeKeepLines(@"video of 201000", SGKaraokeStaticLines(@[@"la", @"la"]));
+    pass(0.1);
+    check(SGKaraokeLinesTiming(SGKaraokeLinesForTrack(@"video of 201000")) == SGKaraokeTimingLine, @"untimed lines of the video's own leave the song's timed ones");
     sg_spotifyHasNone = NO;
 }
 
@@ -307,7 +427,8 @@ int main(void) {
             play(@"back");
             pass(1);
             sg_answer = song();
-            pass(4.5);
+            pass(3);
+            until(^{ return shown(); });
             check(shown(), [NSString stringWithFormat:@"lines the sources have by the next look are shown: %ld looks", (long)sg_asked]);
         }
 
@@ -315,17 +436,30 @@ int main(void) {
         pass(0.5);
         BOOL before = shown();
         SGKaraokeKeepLines(@"late", song());
-        pass(0.1);
+        pass(0.1);   // well under the 5 s of the next look
         check(!before && shown(), @"lines that come in between looks are shown at once");
 
         play(@"headers");
         pass(0.5);
         before = shown();
         spotifyAsks();
-        pass(0.3);
+        until(^{ return shown(); });
         check(!before && shown() && sg_spotifyAsked == 1,
               [NSString stringWithFormat:@"Spotify is asked as soon as it can be, and its lines are shown: %ld requests", (long)sg_spotifyAsked]);
+        [sg_playing removeAllObjects];
+        reports(@"headers", @"headers");
+        reports(@"headers", @"another name");
+        reports(@"headers", @"another name");
+        check([sg_playing isEqualToArray:@[@"another name"]] && [SGKaraokeTrackFor(@"headers").trackTitle isEqualToString:@"another name"],
+              @"a name the player gives the track playing later is passed on, once");
+        SPTPlayerTrack *listed = [SPTPlayerTrack new];
+        listed->_title = @"headers";
+        SGKaraokeRememberTrack(listed, @"headers");
+        check([SGKaraokeTrackFor(@"headers").trackTitle isEqualToString:@"another name"],
+              @"a list's copy of the track playing does not take that name away");
         if (!again) checkUnsure();
+        if (!again) checkVideo();
+        checkAskAll();
         checkOutputs();
     }
     printf(failures ? "  FAILED: %d\n" : "  all passed\n", failures);

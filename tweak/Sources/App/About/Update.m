@@ -205,7 +205,7 @@ NSString *SGUpdateStatus(void) {
     if (sg_failure) return sg_failure;
     NSString *latest = SGUpdateVersion();
     if (latest) return [NSString stringWithFormat:SGL(@"%@ is out"), latest];
-    if (SGUpdateChecked()) return @"up to date";
+    if (SGUpdateChecked()) return @"Up to date";
     return @"not checked";
 }
 
@@ -264,7 +264,9 @@ void SGCheckForUpdate(BOOL force) {
     NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
     NSTimeInterval last = [store doubleForKey:kChecked];
     if (!SGUpdateURL || sg_running) return;
-    if (!force && last > 0 && NSDate.date.timeIntervalSince1970 - last < kInterval) return;
+    // A last check in the future is from before the clock was set back, and says nothing about how long ago it was.
+    NSTimeInterval since = NSDate.date.timeIntervalSince1970 - last;
+    if (!force && since >= 0 && since < kInterval) return;
 
     sg_running = YES;
     sg_failure = nil;
@@ -276,7 +278,7 @@ void SGCheckForUpdate(BOOL force) {
                 // carrier NAT can be told to wait, and that is worth reading apart from a dead network.
                 sg_failure = status == 403 || status == 429 ? @"asked too often" : @"check failed";
                 SGLog(@"update check failed: HTTP %ld, %@", (long)status,
-                      error.localizedDescription ?: @"no release in the reply");
+                      SGErrorCode(error) ?: @"no release in the reply");
             } else {
                 [store setObject:releases forKey:kReleases];
                 [store setDouble:NSDate.date.timeIntervalSince1970 forKey:kChecked];

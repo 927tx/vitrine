@@ -40,7 +40,7 @@ NSArray<NSDictionary *> *SGRNavbarOwnedStock(void);
 // SGRNavbarLayout's. A tab of the mod's own here is independent of the bar's; one of Spotify's can stand in one
 // place only, so it leaves the bar's list while it is here.
 NSArray<NSDictionary *> *SGRNavbarSplit(void);
-// The split tabs the bar shows: the list, or below iOS 26 its last one alone (the capsule bar's one round button).
+// The split tabs the bar shows: the list, or its last one alone where the bar has room for one (SGRNavbarSplitsOne).
 NSArray<NSDictionary *> *SGRNavbarSplitShown(void);
 void SGRSetNavbarSplit(NSArray<NSDictionary *> *split);
 // The split tabs as they were stored before they had a list of their own (.split, the identities of entries of the
@@ -63,6 +63,17 @@ void SGRComposeTabBar(UIView *tabBar);
 void SGRLogTabBarRow(UIView *tabBar);
 // Lays the bar out again after the Navbar page changes something, so it does not wait for a touch.
 void SGRRefreshTabBar(void);
+// TabBarSystem.x: the bar Spotify 9.2.10 has on an iPhone Duo, UIKit's own. Whether it is the one in place, its tabs made
+// again from the lists, and the glyph Spotify gave the tab `ident` on it (nil without that bar).
+BOOL SGRSystemTabBarOn(void);
+void SGRRefreshSystemTabBar(void);
+UIImage *SGRSystemTabGlyph(NSString *ident, BOOL active);
+// The Apple-style icon of one of Spotify's tabs, nil while those are off (TabBar.x).
+UIImage *SGRAppleTabGlyph(NSString *ident, BOOL active);
+// A tap on a tab of the mod's own on that bar (Navbar.x): its link, or back to its page while that is open.
+void SGRNavbarOpenEntry(NSDictionary *entry);
+// Whether the bar has room for one split tab only: the capsule bar and the system's.
+BOOL SGRNavbarSplitsOne(void);
 // The tabs the bar shows, as the shared pages list them (Shared/Navigation/BarTabs.h).
 NSArray<NSDictionary *> *SGRNavbarShownTabs(void);
 // After the app has turned: UIKit cut the tabs' names to the room they had while the bar grew out of its circle, and
@@ -86,6 +97,7 @@ BOOL SGRLegacyTabBarMinimized(void);
 BOOL SGRLegacyNowPlayingHeld(void);
 void SGRLegacyApplyTabBarMinimized(BOOL minimized, BOOL animated);
 CGRect SGRLegacyTabBarInlineSlot(UIView *host, CGFloat height);
+CGRect SGRLegacyTabBarMinimizedRow(UIView *host);
 CGRect SGRLegacyTabBarGlassRow(UIView *host);
 CGRect SGRLegacyTabBarExpandedGlassRow(UIView *host);
 BOOL SGRTabBarSearchMode(void);
@@ -138,8 +150,13 @@ BOOL SGRCreateMenuUp(UIView *view);
 BOOL SGRTabIsApart(UIView *item);
 // The tab of the mod's own whose page is on screen, which the glass bar shows selected; nil when none is.
 UIView *SGRNavbarLitTab(void);
+// A finger's tap on `source` given to Spotify's hidden bar, with the tap of Vibrations > Controls when it opens another
+// tab. `was` is what SGRNavbarLitTab said before the tap: Spotify counts a tab of the mod's own as the tab under it.
+void SGRNavbarPassTap(UIView *source, UIView *stockBar, UIView *was);
 // A tap on one of Spotify's tabs: no tab of the mod's own is lit any more.
 void SGRNavbarForgetTab(void);
+// Only the wait for the page of the last tap on a tab of the mod's own: a page already up keeps its tab.
+void SGRNavbarForgetTap(void);
 
 // The glass bar minimizes as a page scrolls down (TabBarMinimize.x): it shrinks to two of its tabs, the
 // now playing card coming down between them. On unless switched off; read as each scroll goes.
@@ -155,6 +172,8 @@ void SGRNavbarForgetTab(void);
 // That setting, on the iOS 26 glass bar, without Reduce Motion and not at an iPad's width.
 BOOL SGRTabBarKeepsMinimized(void);
 BOOL SGRTabBarMinimized(void);
+// Called in the bar's own pass: a bar minimized in a narrow iPad window comes back when the window is widened.
+void SGRExpandInWideWindow(UIView *stockBar);
 // What the last SGRSetTabBarMinimized call asked for, updated immediately even when the animated layout is
 // deferred to the next run loop turn, so TabBarRoom.m treats a pending minimize as a minimized bar.
 BOOL SGRTabBarMinimizedTarget(void);
@@ -186,6 +205,12 @@ CGRect SGRTabBarInlineSlot(UIView *host, CGFloat height);
 // player stands as wide as its tab bar. CGRectNull out of a window or in a regular width, where Spotify's bar is not
 // the glass row.
 CGRect SGRTabBarGlassRow(UIView *host);
+// The same of the minimized bar: from its first circle to the trailing edge of its last, or of the now playing card where
+// that ends the row. Narrower than the expanded row with the compact buttons. CGRectNull while the bar is not minimized.
+CGRect SGRTabBarMinimizedRow(UIView *host);
+// The glass of the bar's tabs as it is in a regular width, where Spotify's bar is wider than it, in `host`'s coordinates:
+// the now playing card beside it grows up to there and stands level with it. CGRectNull out of a window and in a compact width.
+CGRect SGRTabBarGlassBeside(UIView *host);
 
 // A tab's glyph as the glass bar draws it, white, filled when `active` (TabBar.x), for the Tab bar page.
 UIImage *SGRNavbarGlyph(NSDictionary *entry, BOOL active);

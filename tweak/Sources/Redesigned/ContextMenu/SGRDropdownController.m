@@ -37,11 +37,14 @@ static CGAffineTransform dropdownSelectionPose(CGPoint delta, CGSize size, CGPoi
 // Lightweight presentation transitions only. The touch-driven iOS 26 morph
 // remains a separate task; never replay an open transition on a data refresh.
 static const NSTimeInterval kOpenTime = 0.27, kSubmenuTime = 0.23, kDismissTime = 0.20;
+// Under Reduce Motion a menu only fades.
 static CGAffineTransform dropdownEnteringTransform(void) {
+    if (UIAccessibilityIsReduceMotionEnabled()) return CGAffineTransformIdentity;
     return CGAffineTransformConcat(CGAffineTransformMakeScale(0.92, 0.92),
                                    CGAffineTransformMakeTranslation(0, 9));
 }
 static CGAffineTransform dropdownExitingTransform(void) {
+    if (UIAccessibilityIsReduceMotionEnabled()) return CGAffineTransformIdentity;
     return CGAffineTransformConcat(CGAffineTransformMakeScale(0.95, 0.95),
                                    CGAffineTransformMakeTranslation(0, 5));
 }
@@ -454,11 +457,18 @@ static UIAction *statusAction(NSString *title) {
 
 // Measure labels at the same width and font that the panel actually uses.
 // English character counts are not a reliable proxy for the number of lines.
+static BOOL isSortDropdownAction(UIMenuElement *element) {
+    return [element isKindOfClass:UIAction.class] && [((UIAction *)element).identifier hasPrefix:SGRDropdownSortOption];
+}
+
 static BOOL needsWrappedTitle(UIMenuElement *element) {
     NSString *title = element.title;
     if (!title.length) return NO;
+    CGFloat maxWidth = 162;
+    if ([element isKindOfClass:UIMenu.class]) maxWidth = 152;
+    else if ([element isKindOfClass:UIAction.class] && ((UIAction *)element).state == UIMenuElementStateOn && !isSortDropdownAction(element)) maxWidth = 148;
     UIFont *font = [UIFont systemFontOfSize:17 weight:UIFontWeightRegular];
-    CGRect size = [title boundingRectWithSize:CGSizeMake(162, CGFLOAT_MAX)
+    CGRect size = [title boundingRectWithSize:CGSizeMake(maxWidth, CGFLOAT_MAX)
                                      options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
                                   attributes:@{ NSFontAttributeName: font } context:nil];
     return size.size.height > font.lineHeight * 1.4;
@@ -480,8 +490,14 @@ static CGFloat quickHeight(NSUInteger count) {
 // UIKit 26 leaves 11pt after the quick tile group, 21pt before a
 // standalone submenu, and 10pt at the foot. Those gaps are part of the
 // menu layout, not padding supplied by a screen-wide overlay.
-static CGFloat gapBeforeGroup(NSArray<NSArray<SGRDropdownItem *> *> *groups, NSUInteger index, BOOL hasHeader) {
-    if (!index || hasHeader) return 0;
+// Under a submenu's header the groups close up, but for the submenus whose
+// groups are choices of different kinds.
+static BOOL submenuSkipsSectionGaps(UIMenu *menu) {
+    return ![menu.identifier isEqualToString:@"spotifyglass.sleepTimer"];
+}
+
+static CGFloat gapBeforeGroup(NSArray<NSArray<SGRDropdownItem *> *> *groups, NSUInteger index, BOOL suppressGaps) {
+    if (!index || suppressGaps) return 0;
     NSArray<SGRDropdownItem *> *group = groups[index];
     if (group.count == 1 && [group.firstObject.element isKindOfClass:UIMenu.class])
         return kSubmenuSectionGap;
@@ -499,10 +515,10 @@ static CGFloat topPadding(NSArray<NSArray<SGRDropdownItem *> *> *groups, BOOL wi
 static CGFloat contentHeight(UIMenu *menu, BOOL withHeader) {
     CGFloat height = withHeader ? kHeader + 10 : 0;
     NSArray<NSArray<SGRDropdownItem *> *> *groups = groupsOf(menu);
+    BOOL suppressGaps = withHeader && submenuSkipsSectionGaps(menu);
     height += topPadding(groups, withHeader);
-    BOOL keepGaps = [menu.identifier isEqualToString:@"com.vitrine.player.background"];
     for (NSUInteger i = 0; i < groups.count; ++i) {
-        height += gapBeforeGroup(groups, i, withHeader && !keepGaps);
+        height += gapBeforeGroup(groups, i, suppressGaps);
         NSArray<SGRDropdownItem *> *group = groups[i];
         if (group.firstObject.tile) height += quickHeight(group.count);
         else for (SGRDropdownItem *item in group) height += rowHeight(item.element);
@@ -1533,12 +1549,11 @@ static UILabel *textLabel(NSString *title, UIFont *font, UIColor *color) {
     press.pick = self.choose;
     BOOL enabled = !(dropdownAttributes(element) & UIMenuElementAttributesDisabled);
     press.enabled = enabled;
-    BOOL sortOption = [element isKindOfClass:UIAction.class] &&
-        [((UIAction *)element).identifier hasPrefix:SGRDropdownSortOption];
+    BOOL sortOption = isSortDropdownAction(element);
+    BOOL checkedAction = [element isKindOfClass:UIAction.class] && ((UIAction *)element).state == UIMenuElementStateOn;
     if (self.liveSourceRows || sortOption) {
         if (!enabled) press.accessibilityTraits |= UIAccessibilityTraitNotEnabled;
-        if ([element isKindOfClass:UIAction.class] && ((UIAction *)element).state == UIMenuElementStateOn)
-            press.accessibilityTraits |= UIAccessibilityTraitSelected;
+        if (checkedAction) press.accessibilityTraits |= UIAccessibilityTraitSelected;
     }
     press.accessibilityLabel = element.title;
     if ([element isKindOfClass:UIAction.class] &&
@@ -1559,7 +1574,10 @@ static UILabel *textLabel(NSString *title, UIFont *font, UIColor *color) {
     BOOL wrapsTitle = !element.subtitle.length && h > kRow;
     CGFloat labelY = tallSubtitle ? 9 : (element.subtitle.length ? 9 : (wrapsTitle ? 10 : (h-22)/2));
     CGFloat labelHeight = tallSubtitle || wrapsTitle ? 44 : 23;
-    CGFloat labelWidth = tallSubtitle ? 144 : 166;
+    BOOL trailingCheck = checkedAction && !self.homeFilterRoot && !sortOption && !item.accessory && !(self.liveSourceRows && !sortOption);
+    BOOL trailingChevron = [element isKindOfClass:UIMenu.class] && !item.accessory;
+    CGFloat maxRowWidth = trailingCheck ? 148 : (trailingChevron ? 152 : 166);
+    CGFloat labelWidth = tallSubtitle ? MIN(144, maxRowWidth) : maxRowWidth;
     UILabel *name = textLabel(element.title, [UIFont systemFontOfSize:17 weight:UIFontWeightRegular], foreground);
     CGFloat labelX = self.liveSourceRows && !sortOption ? 14 : 50;
     if (self.liveSourceRows && !sortOption) labelWidth = 186;
@@ -1569,12 +1587,12 @@ static UILabel *textLabel(NSString *title, UIFont *font, UIColor *color) {
     [press addSubview:name];
     if (element.subtitle.length) {
         UILabel *detail = textLabel(element.subtitle, [UIFont systemFontOfSize:13], [UIColor colorWithWhite:1 alpha:enabled ? 0.65 : 0.32]);
-        detail.frame = CGRectMake(labelX, tallSubtitle ? 54 : 32, item.accessory ? labelWidth : (self.liveSourceRows && !sortOption ? 186 : 166), 18);
+        detail.frame = CGRectMake(labelX, tallSubtitle ? 54 : 32, item.accessory ? labelWidth : (self.liveSourceRows && !sortOption ? 186 : maxRowWidth), 18);
         detail.numberOfLines = 1;
         [press addSubview:detail];
     }
     if ([element isKindOfClass:UIMenu.class]) {
-        UIImageView *chevron = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right"]];
+        UIImageView *chevron = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.forward"]];
         chevron.tintColor = [UIColor colorWithWhite:1 alpha:0.65];
         chevron.contentMode = UIViewContentModeScaleAspectFit;
         chevron.frame = CGRectMake(210, (h-16)/2, 9, 16);
@@ -2118,6 +2136,14 @@ static UILabel *textLabel(NSString *title, UIFont *font, UIColor *color) {
         if (self.elasticEnabled) [self settleElasticInteraction];
     }
 }
+// Rows, tiles and header are placed left to right; right to left they swap sides, and so does what is in each. By the
+// center, as the header's chevron is turned.
+static void mirrorIn(UIView *host, CGFloat width, BOOL inside) {
+    for (UIView *view in host.subviews) {
+        view.center = CGPointMake(width - view.center.x, view.center.y);
+        if (inside) mirrorIn(view, view.bounds.size.width, NO);
+    }
+}
 - (void)configure:(UIMenu *)menu title:(NSString *)title maxHeight:(CGFloat)maximum {
     self.menu = menu;
     self.header = nil; self.headerChevron = nil;
@@ -2161,8 +2187,8 @@ static UILabel *textLabel(NSString *title, UIFont *font, UIColor *color) {
             leading.image = [(menu.image ?: [UIImage systemImageNamed:@"ellipsis.circle"]) imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
             leading.frame = CGRectMake(24,19,24,24);
             label.font = [UIFont systemFontOfSize:17 weight:UIFontWeightRegular];
-            back.image = [UIImage systemImageNamed:@"chevron.right"];
-            back.transform = CGAffineTransformMakeRotation(M_PI_2);
+            back.image = [UIImage systemImageNamed:@"chevron.forward"];
+            back.transform = CGAffineTransformMakeRotation(SGRRightToLeft(self) ? -M_PI_2 : M_PI_2);
         }
         self.header = head; self.headerChevron = back;
         [self.body addSubview:head];
@@ -2172,11 +2198,11 @@ static UILabel *textLabel(NSString *title, UIFont *font, UIColor *color) {
         y = kHeader+10;
     }
     NSArray<NSArray<SGRDropdownItem *> *> *groups = groupsOf(menu);
-    BOOL keepGaps = [menu.identifier isEqualToString:@"com.vitrine.player.background"];
+    BOOL suppressGaps = title.length > 0 && submenuSkipsSectionGaps(menu);
     y += topPadding(groups, title.length > 0 || self.liveSourceRows);
     for (NSUInteger i=0; i<groups.count; ++i) {
         NSArray<SGRDropdownItem *> *group = groups[i];
-        CGFloat gap = gapBeforeGroup(groups, i, title.length > 0 && !keepGaps);
+        CGFloat gap = gapBeforeGroup(groups, i, suppressGaps);
         if (gap > 0) {
             CGFloat lineY = y + (gap == kSubmenuSectionGap ? 10 :
                                  groups[i-1].firstObject.tile ? 0 : 5);
@@ -2188,6 +2214,7 @@ static UILabel *textLabel(NSString *title, UIFont *font, UIColor *color) {
         if (group.firstObject.tile) { [self addQuick:group at:y]; y += quickHeight(group.count); }
         else for (SGRDropdownItem *item in group) { [self addRow:item at:y]; y += rowHeight(item.element); }
     }
+    if (SGRRightToLeft(self)) mirrorIn(self.body, kWidth, YES);
     y += kBottomPadding;
     self.body.frame = CGRectMake(0, 0, kWidth, y);
     self.scroll.contentSize = self.body.bounds.size;
@@ -2229,7 +2256,7 @@ static UILabel *textLabel(NSString *title, UIFont *font, UIColor *color) {
     }
     self.header.alpha=1;
     self.header.transform=CGAffineTransformMakeTranslation(0,(sourceHeight-kHeader)*0.5*(1-reveal));
-    self.headerChevron.transform=CGAffineTransformMakeRotation(M_PI_2*reveal);
+    self.headerChevron.transform=CGAffineTransformMakeRotation((SGRRightToLeft(self) ? -M_PI_2 : M_PI_2)*reveal);
 }
 - (void)backTapped { if (self.back) self.back(); }
 // The outside control is no accessibility element, so VoiceOver's two-finger scrub is its way out.
@@ -2973,7 +3000,7 @@ static UIImage *dropdownRenderAnchor(UIView *view) {
             [self.panels removeLastObject];
             [self.menuIDs removeLastObject];
         }
-        if ((self.legacyMorph || self.chrome) && !self.closing) under.userInteractionEnabled = YES;
+        if (!self.closing) under.userInteractionEnabled = YES;
         self.popping = NO;
         if (self.chrome && !self.closing) [under settleElasticInteraction];
     }];
@@ -2986,6 +3013,10 @@ static UIImage *dropdownRenderAnchor(UIView *view) {
     [self clearSourceTouch];
     if ([element isKindOfClass:UIMenu.class]) { [self pushMenu:(UIMenu *)element title:element.title]; return; }
     if (dropdownAttributes(element) & (UIMenuElementAttributesDisabled | UIMenuElementAttributesHidden)) return;
+    if (dropdownAttributes(element) & UIMenuElementAttributesKeepsMenuPresented) {
+        SGRDropdownPerformAction(element);
+        return;
+    }
     if (self.legacyMorph && self.liveRowsBuilder && self.liveRowsSourceMenu &&
         [element isKindOfClass:UIAction.class] && [((UIAction *)element).identifier isEqualToString:SGRDropdownDJBackAction]) {
         // Unlike a selection, Back closes only the hidden native picker.
@@ -3168,23 +3199,23 @@ static UIImage *dropdownRenderAnchor(UIView *view) {
         // A missing anchor must not accidentally select the left edge.
         CGFloat anchorX = parent ? parent.elasticAnchor.x : (fx < 0.5 ? 0 : 1);
         panel.elasticAnchor = CGPointMake(anchorX, fy < 0.5 ? 0 : 1);
-        __weak SGRDropdownPanel *weakPanel=panel;
-        panel.elasticSettled=^{
-            SGRDropdownPresentation *owner=weakSelf; SGRDropdownPanel *live=weakPanel;
-            if (!owner || !live || owner.closing || owner.morphLink || ![owner.panels containsObject:live]) return;
-            for (SGRDropdownPanel *other in owner.panels) if ([other elasticInteractionActive]) return;
-            [owner refreshContentSize:owner.embedded]; // a size that arrived under a finger
-            if (owner.liveRowsPending) { [owner refreshLiveRows]; return; }
-            UIMenu *pending=owner.morphPendingRoot; owner.morphPendingRoot=nil;
-            if (pending) { [owner update:pending]; return; }
-            for (SGRDropdownPanel *other in [owner.panels copy]) if (other.morphRefreshQueued) {
-                other.morphRefreshQueued=NO;
-                SGRDropdownResolution *resolution=other.resolution;
-                if (resolution.didChange) resolution.didChange([resolution snapshot]);
-            }
-        };
     }
-    if ((self.legacyMorph || self.chrome) && parent) parent.userInteractionEnabled = NO;
+    __weak SGRDropdownPanel *weakPanel=panel;
+    panel.elasticSettled=^{
+        SGRDropdownPresentation *owner=weakSelf; SGRDropdownPanel *live=weakPanel;
+        if (!owner || !live || owner.closing || owner.morphLink || ![owner.panels containsObject:live]) return;
+        for (SGRDropdownPanel *other in owner.panels) if ([other elasticInteractionActive]) return;
+        [owner refreshContentSize:owner.embedded]; // a size that arrived under a finger
+        if (owner.liveRowsPending) { [owner refreshLiveRows]; return; }
+        UIMenu *pending=owner.morphPendingRoot; owner.morphPendingRoot=nil;
+        if (pending) { [owner update:pending]; return; }
+        for (SGRDropdownPanel *other in [owner.panels copy]) if (other.morphRefreshQueued) {
+            other.morphRefreshQueued=NO;
+            SGRDropdownResolution *resolution=other.resolution;
+            if (resolution.didChange) resolution.didChange([resolution snapshot]);
+        }
+    };
+    if (parent) parent.userInteractionEnabled = NO;
     [self.root.view addSubview:panel];
     [self.panels addObject:panel];
     panel.sourceContact = self.sourceTouch;

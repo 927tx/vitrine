@@ -29,6 +29,8 @@ id SGPlayerState(void) {
     state.track.URI = [NSURL URLWithString:kURI];
     return state;
 }
+void SGPresentDark(UIViewController *controller) {}
+void SGShowNotice(UIViewController *owner, NSString *title, NSString *message) {}
 NSString *SGURIString(id uri) {
     return [uri isKindOfClass:NSURL.class] ? [(NSURL *)uri absoluteString] : uri;
 }
@@ -122,7 +124,7 @@ static UIImage *redSquare(void) {
         CHECK(@"the fields show the file's names", [fields[0].text isEqualToString:@"One More Time"] && [fields[1].text isEqualToString:@"Daft Punk"]);
         CHECK(@"Save is off with nothing changed", !editor.navigationItem.rightBarButtonItem.enabled && !editor.modalInPresentation);
         shot(large ? @"editor-large" : @"editor");
-        if (large) after(2, ^{ exit(sg_failures ? 1 : 0); });
+        if (large) after(2, ^{ NSLog(@"[harness] %@: %d failed", sg_failures ? @"FAIL" : @"PASS", sg_failures); exit(sg_failures ? 1 : 0); });
     });
     if (large) return;
     after(6, ^{

@@ -12,6 +12,7 @@
 // Threading: main thread only.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
+#import "Redesigned/Kit/SGRRestingCovers.h"
 #import "Redesigned/Home/Home.h"
 #import "Settings/SGModPage.h"
 #import "Search.h"
@@ -26,6 +27,10 @@ static const CGFloat kRowMargin = 16;                // Spotify's margin inside 
 static const NSInteger kLastRowLookedAt = 10;
 
 static char kCardKey, kTopKey, kSuggestionsKey;
+
+@interface SGRSearchResultAlbum : NSObject
++ (NSArray<NSString *> *)albumIn:(UIView *)element;
+@end
 
 static BOOL isResultRow(UICollectionViewCell *cell) {
     Class content = object_getClass(cell.contentView);
@@ -162,6 +167,7 @@ static void readText(SGRSearchTopCard *card) {
     NSString *title = lines.firstObject, *under = lines.count > 1 ? lines[1] : @"";
     NSArray *read = @[title ?: @"", under, @(explicitMark)];
     if ([read isEqualToArray:card.read]) return;
+    SGRRestingCoversMoved();
     card.read = read;
     card.title.text = title;
     NSMutableAttributedString *subtitle = [[NSMutableAttributedString alloc] initWithString:under];
@@ -200,15 +206,31 @@ static void followCover(SGRSearchTopCard *card) {
     tint(card, picture.image);
 }
 
+// The album in the card, or the album of the song in it.
+static SGRRestingCover *albumOf(UICollectionViewCell *cell) {
+    UIView *element = SGFirstView(cell.contentView, ^BOOL(UIView *v) { return SGClassNamed(v.class, @"11ElementView"); });
+    NSArray<NSString *> *album = element ? [SGRSearchResultAlbum albumIn:element] : nil;
+    if (!album) return nil;
+    SGRRestingCover *cover = [SGRRestingCover new];
+    // The results page shows the same card as the page typed into.
+    cover.movesOnNextPage = YES;
+    cover.link = album[0];
+    cover.title = album[1];
+    cover.artist = album[2];
+    return cover;
+}
+
 static void layoutCard(UICollectionViewCell *cell, SGRSearchTopCard *card) {
     UIView *content = cell.contentView;
     CGSize size = cell.bounds.size;
-    CGRect fill = CGRectMake(kRowMargin, kCardGap, size.width - 2 * kRowMargin, size.height - 2 * kCardGap);
+    // Spotify keeps its rows to a column in the middle of a wide page, and the card's edges are where their covers start.
+    CGFloat wide = MIN(size.width, SGRHeaderColumn), start = round((size.width - wide) / 2);
+    CGRect fill = CGRectMake(start + kRowMargin, kCardGap, wide - 2 * kRowMargin, size.height - 2 * kCardGap);
     if (!CGRectEqualToRect(card.fill.frame, fill)) card.fill.frame = fill;
     if (card.fill.superview != cell) [cell insertSubview:card.fill atIndex:0];
 
     // Spotify's row at its own height in the middle of the card, its margins inside the card's.
-    if (SGRHoldContent(cell, CGRectMake(kCardInset, round((size.height - card.natural) / 2), size.width - 2 * kCardInset, card.natural))) [content layoutIfNeeded];
+    if (SGRHoldContent(cell, CGRectMake(start + kCardInset, round((size.height - card.natural) / 2), wide - 2 * kCardInset, card.natural))) [content layoutIfNeeded];
     if (!findParts(card, content)) {
         // Spotify's stacks size what is in them after the cell's first pass, and lay the cell out no more.
         if (card.looksAgain) return;
@@ -238,16 +260,21 @@ static void layoutCard(UICollectionViewCell *cell, SGRSearchTopCard *card) {
     CGFloat left = rightToLeft ? CGRectGetMinX(column) : CGRectGetMaxX(cover) + kCardInset;
     CGFloat right = rightToLeft ? CGRectGetMinX(cover) - kCardInset : CGRectGetMaxX(column);
     CGFloat titleHeight = ceil(titleFont.lineHeight), subtitleHeight = card.subtitle.text.length ? ceil(subtitleFont.lineHeight) : 0;
-    CGFloat top = round((host.bounds.size.height - titleHeight - subtitleHeight) / 2), wide = MAX(0, right - left);
-    CGRect title = CGRectMake(left, top, wide, titleHeight), subtitle = CGRectMake(left, top + titleHeight, wide, subtitleHeight);
+    CGFloat top = round((host.bounds.size.height - titleHeight - subtitleHeight) / 2), textWidth = MAX(0, right - left);
+    CGRect title = CGRectMake(left, top, textWidth, titleHeight), subtitle = CGRectMake(left, top + titleHeight, textWidth, subtitleHeight);
     if (!CGRectEqualToRect(card.title.frame, title)) card.title.frame = title;
     if (!CGRectEqualToRect(card.subtitle.frame, subtitle)) card.subtitle.frame = subtitle;
+    SGRRestingCoverNote(cell, NO, ^UIImageView *(UIView *view) {
+        SGRSearchTopCard *top = objc_getAssociatedObject(view, &kCardKey);
+        return top.picture;
+    }, ^(UIView *view) { return albumOf((UICollectionViewCell *)view); });
 }
 
 // The cell as Spotify made it.
 static void takeOff(UICollectionViewCell *cell) {
     SGRSearchTopCard *card = objc_getAssociatedObject(cell, &kCardKey);
     if (!card) return;
+    SGRRestingCoversMoved();
     objc_setAssociatedObject(cell, &kCardKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [card.fill removeFromSuperview];
     [card.title removeFromSuperview];

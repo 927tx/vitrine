@@ -36,12 +36,11 @@ static const uint64_t kReturn = kSGSingEngineHop;
 static const uint64_t kBudget = kSGSingRate * 8;
 // The loudness the Sing page draws: per tenth of a second of the song, kept for the last kLevelSlots of them.
 enum { kLevelBlock = kSGSingRate / 10, kLevelSlots = 128 };
-// How often the worker looks for a new window; and after this many looks at a `written` that has not moved (0.5 s,
-// longer than any IO buffer: Spotify paused, or its decoder stalled) it sleeps until a render moves it.
 // The worker's span at 48 kHz fits the window buffers.
 _Static_assert((long long)kMostWindow * kSGSingRate >= (long long)kSGSingWindowFrames * kSGSingEngineRate48, "kMostWindow");
-static const useconds_t kPoll = 10000;
-static const unsigned kStillPolls = 500000 / kPoll;
+// A window looked up in what is kept can be this short, in seconds, while less than that is separated ahead; and it has to
+// give this much to be used. Without a separator the worker looks again this long after nothing was found.
+static const double kLeastKept = 1, kWorthKept = 0.5, kLookAgain = 0.25;
 // What the song less its vocals is split into, where the model gives the drums and the bass: they and the rest.
 enum { kDrums, kBass, kOther, kInstruments };
 
@@ -54,9 +53,11 @@ struct SGSingEngine {
     _Atomic uint64_t written, played, ready;
     _Atomic uint64_t base;        // where the worker starts over, at the latest flush
     atomic_uint generation;       // counts the flushes
-    atomic_bool flushAsked, on, paused, hasSeparator;
+    atomic_bool flushAsked, on, paused, hasSeparator, hasSongs;
     atomic_bool mixing, gaveUp;   // the render's, for the stats and Sing.x
     atomic_bool freshBudget;      // switched on again: the render starts the budget over
+    atomic_bool lastKept;         // the last window was one kept from before: the next needs less sound, and no model
+    atomic_bool wantsModel;       // SGSingEngineWantsModel
     atomic_bool budgetHeld;       // a faster copy is on its way: falling behind spends no budget
     _Atomic uint64_t spent;       // the render's `recovering`, for the stats
     _Atomic uint64_t dropped;     // frames of held sound never played: flushes
@@ -87,10 +88,13 @@ struct SGSingEngine {
     // The worker's.
     pthread_t worker;
     atomic_bool alive;
-    dispatch_semaphore_t wake;    // slept on while off, held or without a model; the setters and Destroy signal it
-    atomic_bool sleeping;         // asleep on `wake` until `written` moves: the one render that moves it signals
-    os_unfair_lock lock;          // the separator, the error, `asked` and `rest`
+    dispatch_semaphore_t wake;    // slept on while there is no window to work on; the setters and Destroy signal it
+    atomic_bool sleeping;         // asleep on `wake` until the sound for the next window is in: the render that brings it signals
+    // That sound: `written` at dueFull, or at dueEarly once `played` is at dueAt. The worker's, still while `sleeping`.
+    _Atomic uint64_t dueFull, dueEarly, dueAt;
+    os_unfair_lock lock;          // the separator, the error, `asked`, `rest` and `songs`
     struct { uint64_t from, to; unsigned generation; } rest;   // SGSingEngineSetBreak's, for the rings of that generation
+    struct { uint64_t at; unsigned generation; int count; SGSingPlace places[kSGSingMostPlaces]; } songs;   // `seconds` at `at`
     void *separator;              // retained
     NSString *error;
     float *window[2], *stems[kSGSingMostStems][2];  // at the song's rate, kMostWindow each: the vocals, the drums, the bass
@@ -98,6 +102,9 @@ struct SGSingEngine {
     // At 48 kHz: the window converted to the model's rate and its stems back, one at a time.
     AVAudioConverter *toModel, *fromModel;
     AVAudioPCMBuffer *song, *model, *modelStem, *songStems[kSGSingMostStems];
+
+    SGSingMasks *masks;
+    _Atomic uint64_t keptFrames, modelFrames;   // of the song, from what was kept and from the model
 
     _Atomic uint64_t windows, rested, failures, dryFrames, averageMicroseconds;
 
@@ -122,6 +129,16 @@ static void storeFloat(atomic_uint *slot, float value) {
 
 #pragma mark - the render thread
 
+// Whether the sound the worker sleeps for is in.
+static bool due(SGSingEngine *engine) {
+    uint64_t written = atomic_load(&engine->written);
+    return written >= atomic_load(&engine->dueFull) || (written >= atomic_load(&engine->dueEarly) && atomic_load(&engine->played) >= atomic_load(&engine->dueAt));
+}
+
+static void wakeWorker(SGSingEngine *engine) {
+    if (atomic_exchange(&engine->sleeping, false)) dispatch_semaphore_signal(engine->wake);
+}
+
 // Starts the rings over where the mixer is now.
 static void startOver(SGSingEngine *engine) {
     unsigned rate = atomic_load_explicit(&engine->rate, memory_order_relaxed);
@@ -132,6 +149,8 @@ static void startOver(SGSingEngine *engine) {
     atomic_store(&engine->played, written);
     atomic_store(&engine->base, written);
     atomic_fetch_add(&engine->generation, 1);
+    // What the worker sleeps for was the old sound.
+    wakeWorker(engine);
     engine->amount = 0;
     engine->established = false;
     atomic_store(&engine->mixing, false);
@@ -166,10 +185,12 @@ static void gainsFor(float level, float *vocals, float *other) {
 // decodes slowly), and the model has run.
 static int64_t startsAt(SGSingEngine *engine, uint64_t written, uint64_t played, uint64_t ready, UInt32 frames) {
     uint64_t base = atomic_load_explicit(&engine->base, memory_order_relaxed);
-    if (!atomic_load_explicit(&engine->windows, memory_order_relaxed) || written <= base) return kReturn;
-    double pace = (double)(written - base) / (double)MAX(played - base, 1), window = (double)kSGSingWindowFrames / kSGSingRate * engine->renderRate;
+    bool kept = atomic_load_explicit(&engine->lastKept, memory_order_relaxed);
+    if ((!kept && !atomic_load_explicit(&engine->windows, memory_order_relaxed)) || written <= base) return kReturn;
+    double pace = (double)(written - base) / (double)MAX(played - base, 1);
+    double window = (kept ? kLeastKept : (double)kSGSingWindowFrames / kSGSingRate) * engine->renderRate;
     double missing = fmax(0, (double)ready + window - (double)written) / fmax(pace, 1);
-    double model = atomic_load_explicit(&engine->averageMicroseconds, memory_order_relaxed) / 1e6 * engine->renderRate;
+    double model = kept ? 0 : atomic_load_explicit(&engine->averageMicroseconds, memory_order_relaxed) / 1e6 * engine->renderRate;
     return MIN((int64_t)kReturn, (int64_t)(missing + model) + (int64_t)kReserve * 2 + frames);
 }
 
@@ -190,8 +211,9 @@ OSStatus SGSingEngineRender(SGSingEngine *engine, UInt32 frames, float *left, fl
     uint64_t written = atomic_load_explicit(&engine->written, memory_order_relaxed);
     uint64_t played = atomic_load_explicit(&engine->played, memory_order_relaxed);
     uint64_t held = written - played;
+    bool hasSeparator = atomic_load_explicit(&engine->hasSeparator, memory_order_relaxed);
     bool working = on && !atomic_load_explicit(&engine->paused, memory_order_relaxed)
-                   && atomic_load_explicit(&engine->hasSeparator, memory_order_relaxed)
+                   && (hasSeparator || atomic_load_explicit(&engine->hasSongs, memory_order_relaxed))
                    && !atomic_load_explicit(&engine->gaveUp, memory_order_relaxed);
     // Separating: up to twice what plays while the lead fills, half while a shorter target is reached. Not separating
     // (off, held, given up, no model), what plays: the lead held plays on as it is, nothing skipped, until a flush
@@ -211,7 +233,8 @@ OSStatus SGSingEngineRender(SGSingEngine *engine, UInt32 frames, float *left, fl
         uint64_t need = (uint64_t)MIN(count, MAX(0, (int64_t)frames - (int64_t)held)), ahead = 0;
         OSStatus status = pullInto(engine, written, need, pull, context, NULL);
         if (status == noErr && (uint64_t)count > need) {
-            status = pullInto(engine, written + need, (uint64_t)count - need, pull, context, &ahead);
+            // An error for the lead alone does not cost the sound that plays now.
+            pullInto(engine, written + need, (uint64_t)count - need, pull, context, &ahead);
             if (ahead < (uint64_t)count - need) atomic_fetch_add_explicit(&engine->aheadStops, 1, memory_order_relaxed);
         }
         if (status != noErr) {
@@ -220,10 +243,7 @@ OSStatus SGSingEngineRender(SGSingEngine *engine, UInt32 frames, float *left, fl
             return status;
         }
         written += need + ahead;
-        // Sequentially consistent, with the worker's store of `sleeping` and its re-read of `written`: one of the two
-        // threads sees the other's write, so a worker going to sleep as this moves `written` is never left asleep.
         atomic_store(&engine->written, written);
-        if (need + ahead && atomic_load(&engine->sleeping) && atomic_exchange(&engine->sleeping, false)) dispatch_semaphore_signal(engine->wake);
     }
 
     uint64_t ready = atomic_load_explicit(&engine->ready, memory_order_acquire);
@@ -244,8 +264,8 @@ OSStatus SGSingEngineRender(SGSingEngine *engine, UInt32 frames, float *left, fl
     if (mixing) {
         engine->steady += frames;
         if (engine->steady >= kBudget) engine->recovering = 0;
-    } else if (capped || atomic_load_explicit(&engine->budgetHeld, memory_order_relaxed)) {
-        // Short of vocals for the cap, not the model: none of the budget is spent.
+    } else if (capped || !hasSeparator || atomic_load_explicit(&engine->budgetHeld, memory_order_relaxed)) {
+        // Short of vocals for the cap or for want of a model, not for a slow one: none of the budget is spent.
         engine->recovering = 0;
     } else if (working && engine->established) {
         engine->recovering += frames;
@@ -325,7 +345,10 @@ OSStatus SGSingEngineRender(SGSingEngine *engine, UInt32 frames, float *left, fl
     engine->otherGain = otherTo;
     for (int k = 0; k < kInstruments; k++) engine->instrumentGain[k] = instrumentTo[k];
     played += frames;
-    atomic_store_explicit(&engine->played, played, memory_order_release);
+    // Sequentially consistent, as `written` is, with the worker's store of `sleeping` and its look at both after: one of
+    // the two threads sees the other's write, so a worker going to sleep as its sound comes in is never left asleep.
+    atomic_store(&engine->played, played);
+    if (atomic_load(&engine->sleeping) && due(engine)) wakeWorker(engine);
     if (dry) atomic_fetch_add_explicit(&engine->dryFrames, dry, memory_order_relaxed);
     uint64_t counted = written - played + atomic_load_explicit(&engine->dropped, memory_order_relaxed);
     if (counted != engine->ahead) {
@@ -401,17 +424,53 @@ static BOOL convertWindow(AVAudioConverter *converter, AVAudioPCMBuffer *from, A
     return YES;
 }
 
-// The window's stems into the worker's buffers. At 48 kHz the model, made for 44.1, hears the window converted and its
+// The window at the model's rate: at 48 kHz, as convertWindow left it.
+static float *const *heard(SGSingEngine *engine, bool convert) {
+    return convert ? engine->model.floatChannelData : engine->window;
+}
+
+// The songs the window at `start` may be of, `seconds` at its first frame. How many, -1 when none were told since the flush.
+static int songsAt(SGSingEngine *engine, unsigned generation, uint64_t start, unsigned rate, SGSingPlace *places) {
+    os_unfair_lock_lock(&engine->lock);
+    int count = engine->songs.generation == generation ? engine->songs.count : -1;
+    for (int i = 0; i < kSGSingMostPlaces; i++) {
+        places[i] = i < count ? engine->songs.places[i] : (SGSingPlace){0};
+        places[i].seconds += ((double)start - (double)engine->songs.at) / rate;
+    }
+    os_unfair_lock_unlock(&engine->lock);
+    return count;
+}
+
+// The window's stems from what is kept of `places`, into the worker's buffers. The frames from its start that are, 0 for
+// too few to be worth it. `at` is its start at 44.1 kHz.
+static uint64_t recall(SGSingEngine *engine, const SGSingPlace *places, int count, int64_t at, uint64_t length, unsigned rate, int *stems) {
+    bool convert = rate != kSGSingRate;
+    float *const *from = heard(engine, convert);
+    int covered = SGSingMasksTake(engine->masks, from[0], from[1], (int)(length * kSGSingRate / rate), at, places, count);
+    if (covered < (int)(kWorthKept * kSGSingRate) + kSGSingWindowFrames - kSGSingEngineHop) return 0;
+    *stems = 1;
+    for (int i = 0; i < count; i++) *stems = MAX(*stems, places[i].song.stems);
+    for (int s = 0; s < *stems; s++) {
+        float *const *to = convert ? engine->modelStem.floatChannelData : engine->stems[s];
+        for (int c = 0; c < 2; c++) memcpy(to[c], SGSingMasksPart(engine->masks, s, c), kSGSingWindowFrames * sizeof(float));
+        if (convert && !convertWindow(engine->fromModel, engine->modelStem, engine->songStems[s], NULL)) return 0;
+    }
+    return (uint64_t)covered * rate / kSGSingRate;
+}
+
+// The window's stems into the worker's buffers, and what is kept of them with `keep`; a `silent` window's are silence,
+// without the model. At 48 kHz the model, made for 44.1, hears the window converted and its
 // stems are converted back. Fed 48 kHz as it is
 // it found them worse on 45 of 50 songs (0.5 dB the median, 3.2 dB at worst); converted a window at a time, exactly as
 // well as at 44.1 (harness/sing/README.md, 2026-12-13).
-static BOOL separate(SGSingEngine *engine, SGSingSeparator *separator, bool convert, NSError **error) {
-    if (convert && !convertWindow(engine->toModel, engine->song, engine->model, error)) return NO;
-    float *const *from = convert ? engine->model.floatChannelData : engine->window;
+static BOOL separate(SGSingEngine *engine, SGSingSeparator *separator, bool convert, bool keep, bool silent, NSError **error) {
+    float *const *from = heard(engine, convert);
     for (int s = 0; s < separator.stems; s++) {
         float *const *to = convert ? engine->modelStem.floatChannelData : engine->stems[s];
-        if (s) [separator readStem:s left:to[0] right:to[1]];
+        if (silent) for (int c = 0; c < 2; c++) memset(to[c], 0, kSGSingWindowFrames * sizeof(float));
+        else if (s) [separator readStem:s left:to[0] right:to[1]];
         else if (![separator separateLeft:from[0] right:from[1] vocalsLeft:to[0] vocalsRight:to[1] error:error]) return NO;
+        if (keep) SGSingMasksAdd(engine->masks, s, to[0], to[1]);
         if (convert && !convertWindow(engine->fromModel, engine->modelStem, engine->songStems[s], error)) return NO;
     }
     return YES;
@@ -435,13 +494,26 @@ static void writeRing(float *ring, const float *stem, uint64_t start, uint64_t s
     }
 }
 
+// Asleep until a render brings the sound (due), not looking for it: a model runs once in 1.75 s, and each look woke the
+// processor (100 a second). A flush and the setters wake it too.
+static void sleepUntil(SGSingEngine *engine, unsigned generation, uint64_t full, uint64_t early, uint64_t at) {
+    atomic_store(&engine->dueFull, full);
+    atomic_store(&engine->dueEarly, early);
+    atomic_store(&engine->dueAt, at);
+    atomic_store(&engine->sleeping, true);
+    if (atomic_load(&engine->generation) == generation && !due(engine)) dispatch_semaphore_wait(engine->wake, DISPATCH_TIME_FOREVER);
+    atomic_store(&engine->sleeping, false);
+}
+
 static void *work(void *argument) {
     SGSingEngine *engine = argument;
     pthread_setname_np("spotifyglass.sing");
-    unsigned generation = UINT_MAX, still = 0;
-    uint64_t start = 0, previousEnd = 0, lastWritten = 0;
+    unsigned generation = UINT_MAX;
+    uint64_t base = 0, start = 0, previousEnd = 0;
     unsigned rate = kSGSingRate;
     uint64_t span = kSGSingWindowFrames, hop = kSGSingEngineHop;   // a window and the hop, in frames at `rate`
+    // Where nothing kept was found: a window there waits for all its sound, and without a separator until `lookAgain` plays.
+    uint64_t missedAt = UINT64_MAX, lookAgain = 0;
     while (atomic_load(&engine->alive)) {
         unsigned now = atomic_load(&engine->generation);
         if (now != generation) {
@@ -450,57 +522,102 @@ static void *work(void *argument) {
             rate = atomic_load(&engine->rate);
             span = (uint64_t)kSGSingWindowFrames * rate / kSGSingRate;
             hop = (uint64_t)kSGSingEngineHop * rate / kSGSingRate;
-            start = previousEnd = atomic_load(&engine->base);
+            base = start = previousEnd = atomic_load(&engine->base);
             engine->nextLevel = (start + kLevelBlock - 1) / kLevelBlock;
+            missedAt = UINT64_MAX;
+            atomic_store(&engine->lastKept, false);
+            SGSingMasksReset(engine->masks);
             atomic_store_explicit(&engine->ready, start, memory_order_release);
         }
         SGSingSeparator *separator = currentSeparator(engine);
         uint64_t written = atomic_load_explicit(&engine->written, memory_order_acquire);
         uint64_t played = atomic_load_explicit(&engine->played, memory_order_relaxed);
-        if (!separator || !atomic_load(&engine->on) || atomic_load(&engine->paused)) {
+        bool hasSongs = atomic_load(&engine->hasSongs);
+        if (separator || !hasSongs) atomic_store(&engine->wantsModel, false);
+        if ((!separator && !hasSongs) || !atomic_load(&engine->on) || atomic_load(&engine->paused)) {
             dispatch_semaphore_wait(engine->wake, DISPATCH_TIME_FOREVER);
             continue;
         }
-        if (written < start + span) {
-            if (written != lastWritten) {
-                lastWritten = written;
-                still = 0;
-            } else if (++still >= kStillPolls) {
-                // Woken with `written` as it was (a setter, a stray signal), it comes straight back here and sleeps on.
-                atomic_store(&engine->sleeping, true);
-                if (atomic_load(&engine->written) == written) dispatch_semaphore_wait(engine->wake, DISPATCH_TIME_FOREVER);
-                atomic_store(&engine->sleeping, false);
-                continue;
-            }
-            usleep(kPoll);
+        // Little separated ahead of what plays: a window kept from before need not wait for two seconds of sound.
+        bool missed = missedAt == start, hurry = hasSongs && !missed && (int64_t)start - (int64_t)played < (int64_t)(kLeastKept * rate);
+        uint64_t least = hurry ? (uint64_t)(kLeastKept * rate) : span;
+        if (written < start + least || (missed && !separator && played < lookAgain)) {
+            // Woken by a setter or a stray signal, it comes straight back here.
+            bool again = missed && !separator, early = hasSongs && !missed;
+            uint64_t second = (uint64_t)(kLeastKept * rate);
+            sleepUntil(engine, generation, again ? UINT64_MAX : start + span, again ? start + span : early ? start + second : UINT64_MAX,
+                       again ? lookAgain : start < second ? 0 : start - second + 1);
             continue;
         }
         // Fallen behind what plays, past the part this window would still be in time for: it starts where the sound is, with
         // nothing to crossfade with. At a start the first window is behind by the time its two seconds are in, and in time.
         uint64_t model = atomic_load(&engine->averageMicroseconds) * rate / 1000000;
-        if (start < played && start + hop <= played + model) start = previousEnd = played;
-        if (written < start + span) continue;
+        if (start < played && (start + hop <= played + model || (missed && !separator))) start = previousEnd = played;
+        if (written < start + least) continue;
+        uint64_t length = MIN(span, written - start);
+        if (rate != kSGSingRate) length = length / 160 * 160;   // whole frames at 44.1 kHz too
         for (int c = 0; c < 2; c++) {
             const float *ring = c ? engine->right : engine->left;
-            uint64_t index = start % kRing, run = MIN(span, kRing - index);
+            uint64_t index = start % kRing, run = MIN(length, kRing - index);
             memcpy(engine->window[c], ring + index, run * sizeof(float));
-            memcpy(engine->window[c] + run, ring, (span - run) * sizeof(float));
+            memcpy(engine->window[c] + run, ring, (length - run) * sizeof(float));
+            memset(engine->window[c] + length, 0, (kMostWindow - length) * sizeof(float));
         }
         CFAbsoluteTime began = CFAbsoluteTimeGetCurrent();
         NSError *error;
         BOOL separated = YES;
-        int stems = separator.stems;
-        bool rests = inBreak(engine, generation, start, span);
+        int stems = separator ? separator.stems : 1;
+        bool rests = inBreak(engine, generation, start, length), keep = false, convert = rate != kSGSingRate;
+        bool silent = false;
+        uint64_t recalled = 0;
+        SGSingPlace places[kSGSingMostPlaces];
+        int count = rests ? 0 : songsAt(engine, generation, start, rate, places);
         if (rests) {
-            for (int c = 0; c < 2 * stems; c++) memset(engine->stems[c / 2][c % 2], 0, span * sizeof(float));
+            for (int c = 0; c < 2 * stems; c++) memset(engine->stems[c / 2][c % 2], 0, length * sizeof(float));
         } else @autoreleasepool {
-            separated = separate(engine, separator, rate != kSGSingRate, &error);
+            int64_t at = (int64_t)((start - base) * kSGSingRate / rate);
+            if (convert) separated = convertWindow(engine->toModel, engine->song, engine->model, &error);
+            if (separated && count > 0) recalled = recall(engine, places, count, at, length, rate, &stems);
+            // Silence needs no model. With one loaded it is kept as any window is, or the song would have a gap there that the
+            // model is loaded for the next time: also where a few frames of a stretch are all that gave the window (recalled).
+            silent = separated && count > 0 && (length == span || (separator && recalled)) && SGSingMasksHeard(engine->masks) == kSGSingHeardNothing;
+            if (silent && !separator) {
+                for (int c = 0; c < 2; c++) memset(engine->stems[0][c], 0, length * sizeof(float));
+                stems = 1;
+                recalled = length;
+            }
+            if (separated && (!recalled || (silent && separator))) {
+                if (!silent && (length < span || !separator)) {
+                    // Not kept: it is the model's, once all of the window is in.
+                    missedAt = start;
+                    lookAgain = start + (uint64_t)(kLookAgain * rate);
+                    atomic_store(&engine->lastKept, false);
+                    // No reason to load one: a second alone may tell too little, as may a quiet start of a song that is kept, just
+                    // after a seek the songs are not told yet, and what is kept of one may be on its way from disk.
+                    bool known = count > 0;
+                    for (int i = 0; i < count; i++) known &= places[i].song || places[i].seconds > (double)length / rate;
+                    if (!separator && length == span && known && SGSingMasksHeard(engine->masks) == kSGSingHeardPlace) atomic_store(&engine->wantsModel, true);
+                    continue;
+                }
+                stems = separator.stems;
+                for (int i = 0; i < count; i++) {
+                    if (![places[i].song.model isEqualToString:separator.identity]) places[i].song = nil;
+                    keep |= places[i].song != nil;
+                }
+                int shared = (kSGSingWindowFrames - kSGSingEngineHop) / 2, from = start < previousEnd ? shared : 0;
+                float *const *sound = heard(engine, convert);
+                if (keep) SGSingMasksBegin(engine->masks, sound[0], sound[1], at, from, (int)(length * kSGSingRate / rate) - shared, places, count, stems, !recalled);
+                separated = separate(engine, separator, convert, keep, silent, &error);
+            }
         }
+        // A window kept from before may end early, where what is kept does.
+        uint64_t covers = recalled && !silent ? recalled : length, next = covers - (span - hop);
         double took = CFAbsoluteTimeGetCurrent() - began;
         if (!separated) {
             atomic_fetch_add(&engine->failures, 1);
             setError(engine, error.localizedDescription ?: @"The model failed");
-            usleep(1000000);
+            // Tried again once a second more has played: not while Spotify is paused, when nothing would end the tries.
+            sleepUntil(engine, generation, UINT64_MAX, 0, atomic_load(&engine->played) + rate);
             continue;
         }
         setError(engine, nil);
@@ -508,14 +625,17 @@ static void *work(void *argument) {
         for (int s = 0; s < stems; s++) {
             for (int c = 0; c < 2; c++) {
                 float *stem = engine->stems[s][c];
-                for (uint64_t i = 0; i < span; i++) {
-                    if (!isfinite(stem[i])) stem[i] = 0;
+                for (uint64_t i = 0; i < covers; i++) {
+                    if (!isfinite(stem[i])) stem[i] = 0, keep = false;
                 }
             }
         }
-        if (rests) {
+        if (rests || (silent && separator)) {
             atomic_fetch_add(&engine->rested, 1);
+        } else if (recalled) {
+            atomic_fetch_add(&engine->keptFrames, next);
         } else {
+            atomic_fetch_add(&engine->modelFrames, next);
             uint64_t average = atomic_load(&engine->averageMicroseconds);
             average = atomic_load(&engine->windows) ? (uint64_t)(average * 0.8 + took * 1e6 * 0.2) : (uint64_t)(took * 1e6);
             // The time before the count: the render reads the time once a window is counted.
@@ -523,15 +643,19 @@ static void *work(void *argument) {
             atomic_fetch_add(&engine->windows, 1);
             updateTarget(engine, average / 1e6, rate);
         }
+        atomic_store(&engine->lastKept, recalled || (rests && !separator));
+        atomic_store(&engine->wantsModel, false);
         if (atomic_load(&engine->generation) != generation) continue;   // flushed meanwhile: the window is gone
         engine->gaveInstruments |= stems > 1;
         for (int s = 0; s < (engine->gaveInstruments ? kSGSingMostStems : 1); s++) {
-            for (int c = 0; c < 2; c++) writeRing(engine->stemRings[s][c], s < stems ? engine->stems[s][c] : NULL, start, span, previousEnd);
+            for (int c = 0; c < 2; c++) writeRing(engine->stemRings[s][c], s < stems ? engine->stems[s][c] : NULL, start, covers, previousEnd);
         }
-        if (atomic_load(&engine->generation) == generation) atomic_store_explicit(&engine->ready, start + hop, memory_order_release);
-        measureLevels(engine, stems, start, start + hop);
-        previousEnd = start + span;
-        start += hop;
+        if (atomic_load(&engine->generation) == generation) atomic_store_explicit(&engine->ready, start + next, memory_order_release);
+        measureLevels(engine, stems, start, start + next);
+        previousEnd = start + covers;
+        start += next;
+        // The window is in: what is kept of it is packed after.
+        if (keep) @autoreleasepool { SGSingMasksKeep(engine->masks); }
     }
     return NULL;
 }
@@ -563,12 +687,15 @@ SGSingEngine *SGSingEngineCreate(void) {
     // The worker's window and its stems are these buffers' channels, at either rate; at 48 kHz a window fills them.
     engine->song.frameLength = kMostWindow;
     engine->modelStem.frameLength = kSGSingWindowFrames;
-    for (int c = 0; c < 2; c++) engine->window[c] = engine->song.floatChannelData[c];
+    // A buffer there was no memory for has no channels to point at.
+    float *const *window = engine->song.floatChannelData;
+    for (int c = 0; window && c < 2; c++) engine->window[c] = window[c];
     for (int s = 0; s < kSGSingMostStems; s++) {
         engine->songStems[s] = [[AVAudioPCMBuffer alloc] initWithPCMFormat:song frameCapacity:kMostWindow];
-        made &= engine->songStems[s] != nil;
+        float *const *channels = engine->songStems[s].floatChannelData;
+        made &= channels != NULL;
         for (int c = 0; c < 2; c++) {
-            engine->stems[s][c] = engine->songStems[s].floatChannelData[c];
+            if (channels) engine->stems[s][c] = channels[c];
             made &= (engine->stemRings[s][c] = calloc(kRing, sizeof(float))) != NULL;
         }
     }
@@ -581,7 +708,8 @@ SGSingEngine *SGSingEngineCreate(void) {
     updateTarget(engine, 1, kSGSingRate);
     atomic_store(&engine->leadCap, UINT_MAX);
     atomic_store(&engine->alive, true);
-    if (!made || !engine->toModel || !engine->fromModel || !engine->song || !engine->model || !engine->modelStem
+    engine->masks = SGSingMasksCreate();
+    if (!made || !engine->masks || !engine->toModel || !engine->fromModel || !engine->song || !engine->model || !engine->modelStem
         || pthread_create(&engine->worker, NULL, work, engine) != 0) {
         atomic_store(&engine->alive, false);
         engine->worker = NULL;
@@ -601,6 +729,8 @@ void SGSingEngineDestroy(SGSingEngine *engine) {
     engine->wake = nil;
     if (engine->separator) CFRelease(engine->separator);
     engine->error = nil;
+    for (int i = 0; i < kSGSingMostPlaces; i++) engine->songs.places[i].song = nil;
+    SGSingMasksDestroy(engine->masks);
     engine->toModel = engine->fromModel = nil;
     engine->song = engine->model = engine->modelStem = nil;
     free(engine->left);
@@ -647,7 +777,7 @@ bool SGSingEngineOn(SGSingEngine *engine) {
 }
 
 bool SGSingEngineSeparating(SGSingEngine *engine) {
-    return engine && atomic_load(&engine->on) && !atomic_load(&engine->paused) && atomic_load(&engine->hasSeparator) && !atomic_load(&engine->gaveUp);
+    return engine && atomic_load(&engine->on) && !atomic_load(&engine->paused) && (atomic_load(&engine->hasSeparator) || atomic_load(&engine->hasSongs)) && !atomic_load(&engine->gaveUp);
 }
 
 void SGSingEngineSetLevel(SGSingEngine *engine, float level) {
@@ -682,6 +812,29 @@ void SGSingEngineSetBreak(SGSingEngine *engine, double from, double to) {
     engine->rest.from = any ? played + (uint64_t)(fmax(0, from) * rate) : 0;
     engine->rest.to = any ? played + (uint64_t)(to * rate) : 0;
     os_unfair_lock_unlock(&engine->lock);
+}
+
+void SGSingEngineSetSongs(SGSingEngine *engine, const SGSingPlace *songs, int count) {
+    SGSingPlace old[kSGSingMostPlaces];
+    double rate = atomic_load(&engine->rate);
+    os_unfair_lock_lock(&engine->lock);
+    // As in SGSingEngineSetBreak: the generation first, and none while a flush is asked for.
+    engine->songs.generation = atomic_load(&engine->generation);
+    engine->songs.at = atomic_load(&engine->played);
+    if (atomic_load(&engine->flushAsked) || rate != atomic_load(&engine->rate)) count = 0;
+    engine->songs.count = count = MIN(count, kSGSingMostPlaces);
+    for (int i = 0; i < kSGSingMostPlaces; i++) {
+        old[i] = engine->songs.places[i];   // let go outside the lock
+        engine->songs.places[i] = i < count ? songs[i] : (SGSingPlace){0};
+    }
+    os_unfair_lock_unlock(&engine->lock);
+    bool any = false;
+    for (int i = 0; i < count; i++) any |= songs[i].song.savedSeconds > 0;
+    if (atomic_exchange(&engine->hasSongs, any) != any) dispatch_semaphore_signal(engine->wake);
+}
+
+bool SGSingEngineWantsModel(SGSingEngine *engine) {
+    return engine && atomic_load(&engine->wantsModel);
 }
 
 bool SGSingEngineTakesRate(double rate) {
@@ -764,10 +917,13 @@ SGSingEngineStats SGSingEngineReadStats(SGSingEngine *engine) {
         .rested = atomic_load(&engine->rested),
         .failures = atomic_load(&engine->failures),
         .dryFrames = atomic_load(&engine->dryFrames),
+        .fromCache = atomic_load(&engine->keptFrames) / rate,
+        .fromModel = atomic_load(&engine->modelFrames) / rate,
         .dropped = atomic_load(&engine->dropped) / rate,
         .aheadStops = atomic_load(&engine->aheadStops),
         .written = atomic_load(&engine->written),
         .played = played,
+        .kept = atomic_load(&engine->lastKept),
         .mixing = atomic_load(&engine->mixing),
         .budgetSpent = atomic_load(&engine->spent) / rate,
         .budgetHeld = atomic_load(&engine->budgetHeld),

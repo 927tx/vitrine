@@ -31,6 +31,7 @@ void SGMusixmatchForget(NSString *trackID) {}
 void SGSpicyLyricsForget(NSString *trackID) {}
 void SGAMLLForget(NSString *trackID) {}
 BOOL SGSpicyLyricsKeySet(void) { return NO; }
+BOOL SGSpicyLyricsRefused(void) { return NO; }
 UIViewController *SGSourcesPageMake(NSString *title, NSString *note, NSArray<SGSource *> *all,
                                     NSArray<NSString *> *(^order)(void), void (^setOrder)(NSArray<NSString *> *keys)) { return nil; }
 @implementation SGSource
@@ -39,6 +40,12 @@ UIViewController *SGSourcesPageMake(NSString *title, NSString *note, NSArray<SGS
 void SGLyricsCacheRead(NSString *track, NSString *order, void (^done)(SGLyricsResult *result, BOOL expired)) { done(nil, NO); }
 void SGLyricsCacheSave(NSString *track, NSString *order, SGLyricsResult *result) {}
 void SGLyricsCacheDelete(NSString *track) {}
+void SGLyricsCacheReadPick(NSString *track, void (^done)(NSString *source, SGLyricsResult *result, BOOL expired, BOOL missing)) { done(nil, nil, NO, NO); }
+void SGLyricsCacheSavePick(NSString *track, NSString *source, SGLyricsResult *result, SGLyricsResult *asked) {}
+void SGLyricsCachePickMissed(NSString *track, NSString *source) {}
+void SGLyricsCacheDropPick(NSString *track) {}
+void SGLyricsCacheDropNone(NSString *track) {}
+void SGLyricsCacheSaveNone(NSString *track, NSString *order, SGLyricsResult *asked, BOOL leftToSpotify) {}
 static NSString *sg_saved;   // the page's text of the words saved last
 void SGLyricsCacheSaveWords(NSString *track, SGLyricsResult *result) { sg_saved = [result.texts componentsJoinedByString:@"/"]; }
 
@@ -50,12 +57,15 @@ static NSString *text(NSArray<SGKaraokeLine *> *lines) {
     return [texts componentsJoinedByString:@"/"];
 }
 void SGKaraokeKeepLines(NSString *track, NSArray<SGKaraokeLine *> *lines) { sg_view = text(lines); }
+NSString *SGKaraokeLinesTrack(NSString *track) { return track; }
 NSArray<SGKaraokeLine *> *SGKaraokeLinesForTrack(NSString *track) { return nil; }
 void SGKaraokeTakeWords(NSString *track, NSArray<SGKaraokeLine *> *from, NSArray<SGKaraokeLine *> *to) { sg_view = text(to); }
 void SGKaraokeAskSpotifyForTiming(NSString *track) {}
 void SGKaraokeRememberTrack(SPTPlayerTrack *track, NSString *trackID) {}
 NSString *SGKaraokePlayingTrack(void) { return nil; }
+BOOL SGKaraokeLooking(NSString *track) { return NO; }
 void SGKaraokeAskAgain(NSString *track) {}
+void SGKaraokeAskAllAgain(NSSet<NSString *> *but) {}
 
 // The sources: BiniLyrics stars a word out or does not, NetEase has it and can be held until sg_release runs.
 static NSString *const kStars = @"I keep the gr**n lamp/Walk along the wall", *const kFull = @"I keep the green lamp/Walk along the wall";
@@ -74,7 +84,7 @@ static SGLyricsResult *result(NSString *said) {
     return result;
 }
 #define NONE(name) SGLyricsAsk name = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *result)) { done(nil); };
-NONE(SGAMLLAsk) NONE(SGMusixmatchAsk) NONE(SGUnisonAsk) NONE(SGLrcLibAsk) NONE(SGSpicyLyricsAsk) NONE(SGQQMusicAsk)
+NONE(SGAMLLAsk) NONE(SGMusixmatchAsk) NONE(SGUnisonAsk) NONE(SGLrcLibAsk) NONE(SGLrcLibCopiesAsk) NONE(SGSpicyLyricsAsk) NONE(SGQQMusicAsk)
 NONE(SGKuGouAsk) NONE(SGPetitLyricsAsk) NONE(SGImportedLRCAsk) NONE(SGGeniusAsk)
 SGLyricsAsk SGBiniLyricsAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *result)) {
     SGLyricsResult *said = result(sg_starred ? kStars : kFull);

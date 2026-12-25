@@ -37,6 +37,11 @@
 // plays as it is; Sing tries again with the next track, when the iPhone cools or when Runs on changes, and stays
 // stopped after three in a row with no song kept up. While the Neural Engine copy loads (its first compile among
 // them), the CPU's falling behind counts for none of that: the song plays with what vocals are in.
+// What the model finds in a song is kept on disk (SGSingCache.h), and a song sung again plays from that: the worker looks
+// each window up by its sound and runs the model only for what is not there. So the model is loaded only when sound that is
+// not kept comes up within kLoadAhead, and let go as for a mic switched off once none does for kLetGo. In the background no
+// load starts, so there a loaded model stays, and one is loaded as Spotify leaves the front unless the song
+// is kept and the queue's last: what plays after it there may not be.
 // With the vocals as sung, the stage off or doing nothing and the Sing page's lines not on screen, what Sing plays is the song
 // itself, so it rests: the engine is held as for the heat and the model kept a minute as for a mic switched off.
 // Whenever Sing does not separate (stopped, held, resting, standing aside), the engine plays the sound it holds ahead
@@ -71,6 +76,7 @@
 #import "Shared/Player/PlayerState.h"
 #import "Shared/Player/SpeedPitch.h"
 #import "Sing.h"
+#import "SGSingCache.h"
 #import "SGSingEngine.h"
 #import "SGSingLoader.h"
 #import "SGSingSeparator.h"
@@ -110,7 +116,10 @@ static SGSingSeparator *standIn(void) {
 #endif
 
 static SGSingSeparator *separatorNow(void) {
-    return standIn() ?: SGSingLoaderSeparator();
+    if (standIn()) return standIn();
+    SGSingSeparator *separator = SGSingLoaderSeparator();
+    if (separator && !separator.identity) separator.identity = SGSingModelIdentity(SGSingLoaderURLs());
+    return separator;
 }
 
 static double speedOf(SPTPlayerState *state) {
@@ -362,7 +371,10 @@ static void loaderChanged(void) {
 static const NSTimeInterval kPrepareAfter = 15;
 
 static void prepareAhead(void) {
+    // What did not compile ahead in this launch: not tried again each time Spotify comes to the front. The mic still tries.
+    static NSString *failed;
     NSString *compiled = neuralCompiled();
+    if ([compiled isEqualToString:failed]) return;
     if (!SGEnabled(SGKeySingPrepareAhead) || SGSingRuns() || !sg_active || !neuralWanted() || SGSingModelCurrentState() != SGSingModelReady
         || [[NSUserDefaults.standardUserDefaults stringForKey:kNeuralReadyOn] isEqualToString:compiled]) return;
     if (NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious) {
@@ -374,6 +386,7 @@ static void prepareAhead(void) {
     CFAbsoluteTime began = CFAbsoluteTimeGetCurrent();
     BOOL started = SGSingLoaderPrepareNeural(SGSingModelURLs(), ^(BOOL loaded) {
         if (loaded) [NSUserDefaults.standardUserDefaults setObject:compiled forKey:kNeuralReadyOn];
+        else failed = compiled;
         SGLog(@"sing: the Neural Engine copy %@ ahead of the mic in %.0f s, and is let go (thermal state now %s)",
               loaded ? @"is prepared" : @"was not prepared", CFAbsoluteTimeGetCurrent() - began, SGSingThermalName());
     });
@@ -436,10 +449,12 @@ BOOL SGStageSystemSpatial(void) {
 }
 
 // Listens to the head while the stage turns with it and Spotify plays, and iOS does not hold the song in
-// place itself; otherwise the stage goes back ahead (HeadGestures hands a listener taken out nil).
+// place itself; otherwise the stage goes back ahead (HeadGestures hands a listener taken out nil). Nor while Karaoke
+// stands aside or has stopped: the song plays as it is, and a turned head would turn nothing.
 static void updateHead(void) {
     SPTPlayerState *player = SGPlayerState();
-    BOOL follows = SGStageOn() && !SGSingMissing() && SGStageHead(), wanted = follows && player.isPlaying && !player.isPaused;
+    BOOL follows = SGStageOn() && !SGSingMissing() && SGStageHead();
+    BOOL wanted = follows && !sg_refused && !sg_stopped && player.isPlaying && !player.isPaused;
     BOOL listen = wanted && !SGStageSystemSpatial();
     // A pause stops the listening and keeps the rest, so the song plays on with the stage as it was.
     if (!listen && (wanted || !follows)) turnsNow(NO);
@@ -592,6 +607,9 @@ static CFAbsoluteTime sg_linesReadAt;
 static int sg_stagesShown;
 static BOOL sg_resting;
 
+// Whether the model is wanted for sound that comes up and is not kept (modelNeeded).
+static BOOL sg_modelNeeded = YES;
+
 // Whether nothing but the vocals' level needs the model: nothing on the stage, no level for an instrument, no page
 // reading the lines or showing the stage.
 static BOOL onlyTheVocals(void) {
@@ -694,6 +712,9 @@ void SGSingPartChanged(void) {
 
 #pragma mark - on and off
 
+static void updateSongs(void);
+static BOOL modelNeeded(void);
+
 static void apply(void) {
     BOOL on = SGSingRuns() && !SGSingMissing();
     SGSingEngine *engine = atomic_load(&sg_engine);
@@ -728,11 +749,17 @@ static void apply(void) {
         else if (on && !held && !sg_stopped && !sg_refused) SGLog(@"sing: separates again (the vocals at %.2f, the drums, the bass and the rest at %.2f, %.2f and %.2f, the stage %@, the lines %@)",
                    levelNow(), instrumentNow(SGKeySingDrums), instrumentNow(SGKeySingBass), instrumentNow(SGKeySingOther), stageActs() ? @"in use" : @"not in use", CFAbsoluteTimeGetCurrent() - sg_linesReadAt > kLinesGoneAfter ? @"not shown" : @"shown");
     }
-    if (sg_stopped || sg_refused) on = NO;
-    else if (!on) SGSingLoaderRelease();
+    updateSongs();
+    static BOOL letGo;
+    BOOL unneeded = on && !modelNeeded();
+    if (!on) SGSingLoaderRelease();
     else if (held) SGSingLoaderPurge(@"the iPhone is too hot (thermal state serious or above)");
+    else if (sg_stopped || sg_refused) {}
     else if (rest) { if (toRest) SGSingLoaderRelease(); }
+    else if (unneeded) { if (!letGo) SGSingLoaderRelease(); }
     else if (sg_active && !standIn()) wantModel();
+    letGo = unneeded;
+    if (sg_stopped || sg_refused) on = NO;
     if (!engine) return;
     SGSingEngineSetSeparator(engine, separatorNow());
     holdBudget(engine);
@@ -772,6 +799,8 @@ static void switched(void) {
     sg_stopped = nil;
     sg_stopKind = SGSingStopNone;
     sg_giveUps = 0;
+    // A failed load too, which stays failed while the other of the two keeps the loader wanted.
+    if (SGSingLoaderCurrentState() == SGSingLoaderFailed) SGSingLoaderRelease();
     // Read only while on: what it was when last on may be gone.
     readRefusal();
     apply();
@@ -830,7 +859,7 @@ BOOL SGStageReadLoudness(float loudness[SGStageParts]) {
 
 float SGSingLevel(void) {
     NSNumber *stored = [NSUserDefaults.standardUserDefaults objectForKey:SGKeySingLevel];
-    return stored ? fmaxf(0, fminf(stored.floatValue, 2)) : kDefaultLevel;
+    return [stored isKindOfClass:NSNumber.class] ? fmaxf(0, fminf(stored.floatValue, 2)) : kDefaultLevel;
 }
 
 void SGSetSingLevel(float level) {
@@ -889,8 +918,8 @@ static SGSingState stateNow(void) {
     // Resting, ready for the level to move, whether the model is still kept or not.
     if (sg_resting) return SGSingStateWaiting;
     // Interrupted: held, nothing plays, nothing is behind.
-    if (sg_interrupted && separatorNow()) return SGSingStateWaiting;
-    if (!separatorNow()) return SGSingStatePreparing;
+    if (sg_interrupted && (separatorNow() || !sg_modelNeeded)) return SGSingStateWaiting;
+    if (!separatorNow() && sg_modelNeeded && !SGSingEngineReadStats(engine).mixing) return SGSingStatePreparing;
     // Spotify plays and Speed and pitch never took its output over: the stage, and so Sing, never runs.
     if (!atomic_load(&sg_staged) && atomic_load(&sg_outputStarted) && !SGPlayerSpeedAllowed()) return SGSingStateFailed;
     if (!sg_outputReachable || (atomic_load(&sg_staged) && atomic_load(&sg_formatRefused) && !atomic_load(&sg_formatTaken))) return SGSingStateFailed;
@@ -917,6 +946,12 @@ BOOL SGStageSounds(void) {
     return player.isPlaying && !player.isPaused && SGStageCurrentState() == SGSingStateSinging;
 }
 
+// What sounds now was kept from before.
+static BOOL keptPlays(void) {
+    SGSingEngine *engine = atomic_load(&sg_engine);
+    return engine && SGSingEngineReadStats(engine).kept;
+}
+
 static NSString *textOf(SGSingState state) {
     switch (state) {
         case SGSingStateUnavailable: return SGL(@"Unavailable");
@@ -933,6 +968,7 @@ static NSString *textOf(SGSingState state) {
         case SGSingStateWaiting: return !sg_resting ? SGL(@"Ready") : SGSingOn() ? SGL(@"As sung") : SGL(@"As recorded");
         case SGSingStateBuffering: return SGL(@"Listening ahead");
         case SGSingStateSinging: {
+            if (keptPlays()) return SGL(@"On, saved");
             SGSingSeparator *separator = SGSingLoaderSeparator();
             return separator && [separator stats].fast ? SGL(@"On, Neural Engine") : SGL(@"On, CPU");
         }
@@ -1017,6 +1053,7 @@ static NSString *detailOf(SGSingState state) {
         case SGSingStateBuffering:
             return @"Karaoke listens a few seconds ahead of what plays, so the vocals are separated before you hear them. Until then the song plays as it is.";
         case SGSingStateSinging:
+            if (keptPlays()) return @"Karaoke uses what the voice model found when this song was sung before, so the model does not run.";
             return runsOnNote();
         case SGSingStateBehind: {
             SGSingEngine *engine = atomic_load(&sg_engine);
@@ -1052,6 +1089,13 @@ static NSString *detailOf(SGSingState state) {
 
 NSString *SGSingStatusDetail(void) {
     return detailOf(SGSingCurrentState());
+}
+
+// Off and on reads what stands in the way again (AirPlay, another device, a podcast, Spotify's output), and a window that
+// failed is tried again without it: only a stop and a load are begun afresh.
+BOOL SGSingCanRetry(void) {
+    if (SGSingCurrentState() != SGSingStateFailed) return NO;
+    return sg_stopped || (!sg_refused && (SGSingLoaderError() || !atomic_load(&sg_engine)));
 }
 
 NSString *SGStageStatusDetail(void) {
@@ -1260,6 +1304,9 @@ static void dropLead(NSString *why, SPTPlayerState *state) {
 // track watcher clear it on main.
 static const NSTimeInterval kLandWithin = 5;
 static const double kLandedNear = 0.3;
+// The two below with sg_commandAt are one record: Spotify may ask for a seek or a skip on any thread, the main one looks for
+// where it lands.
+static os_unfair_lock sg_commandLock = OS_UNFAIR_LOCK_INIT;
 static double sg_commandTarget;               // -1 where it is not known (a relative seek)
 static NSString *sg_commandTrack;
 // On the queue's last track the lead is let play out a second before Spotify's decoder reaches the end, where Spotify
@@ -1275,12 +1322,16 @@ static NSString *nextTrack(SPTPlayerState *state) {
 }
 
 static void commanded(NSString *why, double target) {
-    flush(why);
+    NSString *track = SGURIString(SGPlayerState().track.URI);
+    os_unfair_lock_lock(&sg_commandLock);
     sg_commandTarget = target;
-    sg_commandTrack = SGURIString(SGPlayerState().track.URI);
+    sg_commandTrack = track;
     atomic_store(&sg_commandAt, CFAbsoluteTimeGetCurrent());
+    os_unfair_lock_unlock(&sg_commandLock);
     SGSingEngine *engine = atomic_load(&sg_engine);
     if (engine) SGSingEngineSetLeadCap(engine, 0);
+    // Last: flushed before the cap, the worker could read ahead again what comes before the jump.
+    flush(why);
 }
 
 static void updateCap(void) {
@@ -1299,19 +1350,181 @@ static void updateCap(void) {
 
 // The seek or skip on its way landed, or is given up on: the lead is read ahead again.
 static void checkLanding(SPTPlayerState *state) {
+    if (!atomic_load(&sg_commandAt)) return;
+    os_unfair_lock_lock(&sg_commandLock);
     CFAbsoluteTime asked = atomic_load(&sg_commandAt);
-    if (!asked) return;
+    double target = sg_commandTarget;
+    NSString *from = sg_commandTrack;
+    os_unfair_lock_unlock(&sg_commandLock);
     NSString *track = SGURIString(state.track.URI);
     NSDate *stamp = [state respondsToSelector:@selector(timestamp)] ? state.timestamp : nil;
     double at = state ? rawAsOf(state) : -1;
     BOOL after = [stamp isKindOfClass:NSDate.class] && stamp.timeIntervalSinceReferenceDate >= asked;
-    BOOL landed = state && (sg_commandTarget < 0 ? after : (track && sg_commandTrack && ![track isEqualToString:sg_commandTrack]) || fabs(at - sg_commandTarget) < kLandedNear);
+    // The report from before the command can be near the target too: the start of a song asked for again at its start.
+    BOOL there = after && (target < 0 || fabs(at - target) < kLandedNear);
+    BOOL landed = state && (there || (target >= 0 && track && from && ![track isEqualToString:from]));
     double waited = CFAbsoluteTimeGetCurrent() - asked;
     if (!landed && waited < kLandWithin) return;
-    atomic_store(&sg_commandAt, 0);
+    // Another asked for meanwhile is still on its way.
+    if (!atomic_compare_exchange_strong(&sg_commandAt, &asked, 0)) return;
+    updateSongs();
     SGLog(@"sing: %@ %.2f s after it was asked, the lead is read ahead again", landed ? [NSString stringWithFormat:@"Spotify landed at %.2f s", at]
-          : [NSString stringWithFormat:@"no landing reported (Spotify at %.2f s, %@)", at, sg_commandTarget < 0 ? @"a relative seek" : [NSString stringWithFormat:@"asked for %.2f s", sg_commandTarget]], waited);
+          : [NSString stringWithFormat:@"no landing reported (Spotify at %.2f s, %@)", at, target < 0 ? @"a relative seek" : [NSString stringWithFormat:@"asked for %.2f s", target]], waited);
     updateCap();
+}
+
+#pragma mark - what is kept
+
+// Sound that is not kept this near loads the model; none for this long lets it go.
+static const double kLoadAhead = 25, kLetGo = 60;
+// A song whose last seconds are not kept is one that was sung to its end.
+static const double kTail = 3;
+// The position moved by more than this against what played, with no seek of ours: another place of the song.
+static const double kJump = 1.5;
+
+// A playing of a track: `serial` tells it from another of the same one, `line` is its position less what the engine had played.
+typedef struct {
+    NSString *track;
+    unsigned serial;
+    double line;
+} Playing;
+static Playing sg_before, sg_playing, sg_following;   // the one whose end is still held, the one Spotify reports, the next
+static unsigned sg_serials, sg_missedIn;              // `sg_missedIn`: the playing whose sound was not what is kept
+static NSString *sg_songsModel;
+static NSMutableDictionary<NSString *, SGSingSong *> *sg_songs;   // of the three above
+static NSMutableSet<NSString *> *sg_opening;
+static BOOL sg_leaving;                               // Spotify is about to leave the front
+
+static SGSingSong *songOf(NSString *track) {
+    if (!track) return nil;
+    SGSingSong *song = sg_songs[track];
+    if (song || [sg_opening containsObject:track]) return song;
+    [sg_opening addObject:track];
+    NSString *model = sg_songsModel;
+    NSMutableSet *opening = sg_opening;
+    SGSingCacheOpen(track, model, SGStagePartsApart() ? 3 : 1, ^(SGSingSong *opened) {
+        [opening removeObject:track];
+        // Another model was chosen meanwhile, or all of it deleted.
+        if (opening != sg_opening) return;
+        sg_songs[track] = opened;
+        if ([track isEqualToString:sg_playing.track]) SGLog(@"sing: %.0f s of this song are kept from before", opened.savedSeconds);
+        if (SGSingRuns()) apply();
+    });
+    return nil;
+}
+
+// The position heard, below 0 while the track before is still held; NAN where Spotify gives none.
+static double heardOf(SPTPlayerState *state) {
+    double raw = state ? rawPosition(state) : -1;
+    return raw < 0 ? NAN : raw - SGSingLeadOf(state);
+}
+
+// Once for each playing: how much of it did not need the model.
+static void logKept(SGSingEngineStats stats) {
+    static double kept, separated;
+    double fromKept = stats.fromCache - kept, fromModel = stats.fromModel - separated;
+    kept = stats.fromCache;
+    separated = stats.fromModel;
+    if (fromKept + fromModel >= 1) SGLog(@"sing: %.0f of %.0f s from the cache", fromKept, fromKept + fromModel);
+}
+
+static void forgetSongs(void) {
+    sg_songs = [NSMutableDictionary dictionary];
+    sg_opening = [NSMutableSet set];
+    // What is kept next begins a stretch of its own: the engine carries a playing's stretch on by its serial, and it was in the
+    // file of before.
+    sg_before.serial = ++sg_serials;
+    sg_playing.serial = ++sg_serials;
+    sg_following.serial = ++sg_serials;
+}
+
+// Tells the engine which songs play and where in them, and opens what is kept of them. Main thread.
+static void updateSongs(void) {
+    SGSingEngine *engine = atomic_load(&sg_engine);
+    if (!engine) return;
+    SPTPlayerState *state = SGPlayerState();
+    NSString *track = SGURIString(state.track.URI);
+    BOOL keeps = SGSingRuns() && !sg_resting && !sg_refused && !sg_stopped && !standIn();
+    NSString *model = keeps ? SGSingModelIdentity(SGSingModelURLs()) : nil;
+    double heard = heardOf(state);
+    // Until a seek or a skip lands, Spotify's position is not the sound's.
+    if (!model || !track || isnan(heard) || atomic_load(&sg_commandAt)) {
+        SGSingEngineSetSongs(engine, NULL, 0);
+        if (!model && sg_songsModel) {
+            logKept(SGSingEngineReadStats(engine));
+            sg_songsModel = nil;
+            forgetSongs();
+        }
+        return;
+    }
+    if (![model isEqualToString:sg_songsModel]) {
+        sg_songsModel = model;
+        forgetSongs();
+    }
+    SGSingEngineStats stats = SGSingEngineReadStats(engine);
+    double played = stats.played / SGSingEngineRate(engine), line = heard - played;
+    BOOL another = ![track isEqualToString:sg_playing.track], moved = !another && fabs(line - sg_playing.line) > kJump;
+    if (another || moved) {
+        // The next track reached, or the same one again on repeat: the one before plays to its end first.
+        BOOL follows = [track isEqualToString:sg_following.track] && (another || sg_playing.line - line > state.duration / 2);
+        if (another) logKept(stats);
+        sg_before = follows ? sg_playing : (Playing){0};
+        sg_playing = (Playing){track, follows ? sg_following.serial : ++sg_serials, line};
+        if (follows) sg_following = (Playing){0};
+    }
+    sg_playing.line = line;
+    NSString *next = nextTrack(state);
+    if (!sg_following.track || ![next isEqualToString:sg_following.track]) sg_following = (Playing){next, ++sg_serials, 0};
+
+    SGSingPlace places[3];
+    int count = 0;
+    if (heard < 0 && sg_before.track) places[count++] = (SGSingPlace){songOf(sg_before.track), sg_before.line + played, sg_before.serial};
+    places[count++] = (SGSingPlace){songOf(track), heard, sg_playing.serial};
+    if (next && state.duration > 0) places[count++] = (SGSingPlace){songOf(next), heard - state.duration, sg_following.serial};
+    SGSingEngineSetSongs(engine, places, count);
+    // What was added to the others goes to disk as they are let go.
+    for (NSString *old in sg_songs.allKeys) {
+        if (![old isEqualToString:track] && ![old isEqualToString:next] && !(heard < 0 && [old isEqualToString:sg_before.track])) [sg_songs removeObjectForKey:old];
+    }
+}
+
+// Seconds of what plays from now on that are kept without a gap; INFINITY for all of it to the queue's end.
+static double keptAhead(void) {
+    SPTPlayerState *state = SGPlayerState();
+    double heard = heardOf(state), duration = state.duration;
+    if (!sg_songsModel || !sg_playing.track || isnan(heard) || duration <= 0) return 0;
+    // Being opened, which is quicker than a model.
+    if ([sg_opening containsObject:sg_playing.track]) return INFINITY;
+    double at = fmax(0, heard), gap = [sg_songs[sg_playing.track] gapAfter:at];
+    if (gap < duration - kTail) return fmax(0, gap - at);
+    NSString *next = nextTrack(state);
+    if (!next) return state.options.repeatingContext ? duration - at : INFINITY;
+    return duration - at + [sg_songs[next] gapAfter:0];
+}
+
+static BOOL modelNeeded(void) {
+    SGSingEngine *engine = atomic_load(&sg_engine);
+    if (!engine || !sg_songsModel) return sg_modelNeeded = YES;
+    // In a song's last seconds, which may not be kept (kTail), a miss is not worth a load.
+    SPTPlayerState *state = SGPlayerState();
+    if (SGSingEngineWantsModel(engine) && !(state.duration > 0 && rawPosition(state) > state.duration - kTail - 2)) sg_missedIn = sg_playing.serial;
+    if (sg_missedIn && sg_missedIn == sg_playing.serial) return sg_modelNeeded = YES;
+    // A seek on its way: as before it.
+    if (atomic_load(&sg_commandAt)) return sg_modelNeeded;
+    double kept = keptAhead();
+    BOOL away = !sg_active || sg_leaving;
+    return sg_modelNeeded = away ? kept < INFINITY : kept < (sg_modelNeeded ? kLetGo : kLoadAhead);
+}
+
+static void writeSongs(void) {
+    for (SGSingSong *song in sg_songs.allValues) [song flush];
+}
+
+void SGSingForgetSongs(void) {
+    SGSingCacheDelete();
+    forgetSongs();
+    SGLog(@"sing: what was kept of the songs is deleted");
+    if (SGSingRuns()) apply();
 }
 
 // A call, Siri or another app's audio began or ended. iOS does not always say it ended: sound rendered with Spotify
@@ -1356,6 +1569,12 @@ static void tick(void) {
     // The Sing page gone a second ago: Sing may rest.
     updateRest();
     updatePart();
+    updateSongs();
+    BOOL needed = sg_modelNeeded;
+    if (SGSingRuns() && modelNeeded() != needed) {
+        SGLog(@"sing: the voice model is %@ (thermal state %s)", needed ? @"let go: what comes up is kept from before" : @"wanted: what comes up is not kept", SGSingThermalName());
+        apply();
+    }
     SGSingState state = tell();
     SPTPlayerState *player = SGPlayerState();
     if (player) {
@@ -1411,7 +1630,7 @@ static void tick(void) {
             : [NSString stringWithFormat:@"Neural Engine copy %@, %llu at %.0f ms",
                @[@"not started", @"loading", @"ready", @"skipped", @"failed", @"timed out"][(NSUInteger)SGSingLoaderFastState()], copies.windows[1], copies.averageMS[1]];
         NSString *last = copies.windows[0] + copies.windows[1] == 0 ? @"none run yet" : copies.fast ? @"the last on the Neural Engine" : @"the last on the CPU";
-        SGLog(@"sing: %@, %llu windows at %.0f ms each and %llu passed in breaks (1750 ms keeps up; CPU copy %llu at %.0f ms, %@, %llu redone on the CPU, %@), "
+        SGLog(@"sing: %@, %llu windows at %.0f ms each and %llu passed in breaks and silence (1750 ms keeps up; CPU copy %llu at %.0f ms, %@, %llu redone on the CPU, %@), "
               @"lead %.2f s of %.2f s (the clock's %.2f s), %.2f s separated ahead, %llu frames dry, %.1f s dropped, %.1f s of 8 s short%@, %llu failures, Spotify %@, "
               @"thermal state %s, %@, Runs on %@%@",
               textOf(state), stats.windows, stats.averageMS, stats.rested, copies.windows[0], copies.averageMS[0], fastPart,
@@ -1447,6 +1666,8 @@ static void watch(void) {
     updateHead();
     checkLanding(state);
     updatePart();
+    updateSongs();
+    if (state.isPaused) writeSongs();
     if (sg_watch) tell();
     // Paused while not separating: the lead is dropped with nothing heard lost. Not through an interruption, which
     // holds the worker and keeps the lead for when Spotify plays again.
@@ -1630,13 +1851,23 @@ static void readHeat(void) {
         // A load starts only while Spotify is active, so never in a launch into the background.
         [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
             sg_active = YES;
+            sg_leaving = NO;
             SGSingLoaderSetForeground(YES);
             if (SGSingRuns()) apply();
             prepareAheadSoon();
         }];
         [center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            // The last time a load may start for a while.
+            sg_leaving = YES;
+            if (SGSingRuns()) apply();
             sg_active = NO;
             SGSingLoaderSetForeground(NO);
+            writeSongs();
+        }];
+        // The process ends when this returns, before a queued write would run.
+        [center addObserverForName:SGWillRestartNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+            writeSongs();
+            SGSingCacheWait();
         }];
         // Low on memory, the model goes at once, before iOS closes Spotify for it.
         [center addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
@@ -1645,6 +1876,7 @@ static void readHeat(void) {
                 return;
             }
             SGSingLoaderPurge(@"iOS warned that memory is low");
+            SGSingLoaderStopPreparing();
             // Over a stop for falling behind, which would load the model again with the next track whatever the memory.
             if (!SGSingRuns() || (sg_stopped && sg_stopKind != SGSingStopBehind)) return;
             sg_stopKind = SGSingStopMemory;

@@ -53,6 +53,10 @@ playing bar (through the hook on the page's `TouchPassthroughView`); expanded ag
 it. Every report also gives the frame of the fade under the bars. The mock card's labels have fixed
 frames, so how Spotify's own content takes the narrower card is not shown here.
 
+Every launch word counts the glass bar's layout passes in one turn of the run loop and ends the app with `passes: FAILED`
+above 40; `mini` logs the most at its end. The brightness watcher of #602 held the platter by constraints, so each move of
+the platter by the minimized bar asked for another pass and Spotify hung on the first scroll down Home.
+
 `names` logs every title the glass bars show and whether UIKit cut it short ("CUT", against the width the text
 needs at the smallest size its label may shrink to): at rest, as the bar starts to expand from minimized, mid-way,
 once expanded, after four turns 0.1 s apart, after a minimize and an expand with no animation (the player opening
@@ -108,15 +112,14 @@ largest step 49 pt for the platter (36 with a split tab), 16 for the card (27), 
 turns, no title cut at any point, every check IN STEP. Under Reduce Motion (`defaults write
 com.apple.Accessibility ReduceMotionEnabled` in the simulator) the bar and the card change in the same frame.
 
-`minimize-check.c` runs the scroll's steps (`MinimizeStep.h`) on the Mac:
-
-    cc -I../../tweak/Sources/Redesigned/Navbar minimize-check.c -o build/minimize-check && build/minimize-check
+`make check` runs the C checks here on any machine: the scroll's steps (`minimize-check.c`), the rolling circle
+(`roll-geometry-check.c`), the wide card's size (`wide-card-check.c`) and the ink on a color (`ink-check.c`).
 
 `jam` plays a Jam: a strip under the class name of Spotify's (a SwiftUI hosting view of
 `Jam_AttachmentsImpl.JamHatElement`, 44 pt) over the card, both in a view painted the album color too,
 the bar 44 pt taller, and the strip gone again at 3.5 s. The log then lists the bar's glass panes. The
-card's glass should be the track card's (386x56), the strip's pane 36 pt above it with a 4 pt gap, and
-once the Jam is over the card's glass should still be 386x56 and the strip's pane should have no effect.
+card's glass should be the track card's (386x56, or 48 pt high with the compact bar, a phone's default), the strip's
+pane 36 pt above it with a 4 pt gap, and once the Jam is over the card's glass should still be as high and the strip's pane should have no effect.
 Before the fix the card's glass was the painted view around both, cut to 80 pt, over the strip and
 the top 36 pt of the track. How Spotify really nests the strip is not known; this is one way the spec's description
 allows.
@@ -128,3 +131,12 @@ and the glass bar stood the difference above it, over the now playing bar.
 What it does not cover: Spotify's own chrome, which is Swift with no symbols (the constraints above
 are read from its code, not run), the real now playing bar's content and its page's inset, the tab
 bar hidden by a page, the player's open and close over the bars, and a regular width.
+
+`color` tints the glass (`Redesigned/Navbar/TabBarColor.m`): none, red, red minimized and expanded again, yellow, another
+tab picked, none again. Each step asks UIKit's platter for the glass it draws with and says ok or FAILED: the tint is there
+after every pass, the bar is in the appearance that draws its tabs in the ink the color needs (light on yellow), and at the end the glass has only the bar's own dark and the tabs are white. `show=<number>` keeps one color for a picture and
+`white` puts a light page under the bars. `ink-check.c` runs the choice of black or white over every color.
+
+`feel` counts the light tap of Vibrations > Controls (`Shared/Haptics/TabHaptics.m`, `Redesigned/Navbar/NavbarTap.m`) for each
+thing that can happen on the bar and says ok or FAILED: one as another tab opens, as Home is tapped down its list and for a
+tab of the mod's own, none for the same tab at its top, Create's menu, a tab the app opens or the switch off.

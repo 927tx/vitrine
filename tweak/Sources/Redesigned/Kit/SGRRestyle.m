@@ -103,7 +103,7 @@ static void logWatch(UIView *view, SEL selector, BOOL kept, BOOL onClass) {
 
 #pragma mark - views
 
-BOOL SGRFilterHitTest(UIView *view, UIView *(^filter)(UIView *hit)) {
+BOOL SGRFilterHitTest(UIView *view, UIView *(^filter)(UIView *hit, CGPoint point)) {
     if (!view) return NO;
     if (filter && !objc_getAssociatedObject(view, &kHitTestFilterKey)) {
         BOOL kept = adopt(view, "SGRHitTest_", ^(Class subclass, Class original) {
@@ -111,8 +111,8 @@ BOOL SGRFilterHitTest(UIView *view, UIView *(^filter)(UIView *hit)) {
             IMP replaced = class_getMethodImplementation(original, selector);
             addOverride(subclass, original, selector, ^UIView *(UIView *self, CGPoint point, UIEvent *event) {
                 UIView *hit = ((UIView *(*)(id, SEL, CGPoint, UIEvent *))replaced)(self, selector, point, event);
-                UIView *(^apply)(UIView *) = objc_getAssociatedObject(self, &kHitTestFilterKey);
-                return apply ? apply(hit) : hit;
+                UIView *(^apply)(UIView *, CGPoint) = objc_getAssociatedObject(self, &kHitTestFilterKey);
+                return apply ? apply(hit, point) : hit;
             });
         });
         if (!kept) return NO;
@@ -561,6 +561,46 @@ void SGRReleaseContent(UICollectionViewCell *cell) {
     objc_setAssociatedObject(cell, &kHeldKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     cell.contentView.autoresizingMask |= UIViewAutoresizingFlexibleHeight;
     cell.contentView.frame = cell.bounds;
+}
+
+BOOL SGRRightToLeft(UIView *view) {
+    return view.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+}
+
+// The row pins its one content view to its edges with four constraints of its own (9.1.90 and 9.2.10, read off a row in
+// the simulator).
+static char kEdgesKey;
+static const CGFloat kSpotifyRowPadding = 8;
+
+UIView *SGRListRowIn(UIView *cell) {
+    static char kListRowKey;
+    return SGFindRemembered(cell, &kListRowKey, ^BOOL(UIView *v) { return SGClassEndsWith(v.class, @"Encore7ListRow"); });
+}
+
+BOOL SGRRowPadded(UIView *row) {
+    return objc_getAssociatedObject(row, &kEdgesKey) != nil;
+}
+
+BOOL SGRSetRowPadding(UIView *row, CGFloat padding) {
+    if (UIContentSizeCategoryIsAccessibilityCategory(row.traitCollection.preferredContentSizeCategory)) padding = kSpotifyRowPadding;
+    NSArray<NSLayoutConstraint *> *edges = objc_getAssociatedObject(row, &kEdgesKey);
+    if (edges.count != 2 || !edges[0].active || !edges[1].active) {
+        edges = [row.constraints filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSLayoutConstraint *c, NSDictionary *bindings) {
+            return c.firstAttribute == c.secondAttribute && c.relation == NSLayoutRelationEqual && c.constant != 0 && (c.firstItem == row || c.secondItem == row)
+                && (c.firstAttribute == NSLayoutAttributeTop || c.firstAttribute == NSLayoutAttributeBottom);
+        }]];
+        if (edges.count != 2) return NO;
+        objc_setAssociatedObject(row, &kEdgesKey, edges, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [row invalidateIntrinsicContentSize];
+    }
+    BOOL changed = NO;
+    for (NSLayoutConstraint *edge in edges) {
+        CGFloat constant = copysign(padding, edge.constant);
+        if (edge.constant == constant) continue;
+        edge.constant = constant;
+        changed = YES;
+    }
+    return changed;
 }
 
 // The way a tap on Spotify's own button would fire it: the first control under it, through the actions

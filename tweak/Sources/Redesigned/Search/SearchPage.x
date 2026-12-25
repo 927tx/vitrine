@@ -148,7 +148,8 @@ static void clearStatusPlate(UIView *page) {
 // fallback uses a single visibility transition for both, without fading its ancestor.
 static __weak UIView *sg_face;
 static BOOL sg_faceGlassShown = YES;
-static __weak UIView *sg_camera, *sg_headerPane;
+static __weak UIView *sg_camera;
+static __weak UIView *sg_headerPane;
 static NSMapTable<UIView *, NSNumber *> *sg_faceContentBase, *sg_faceContentApplied;
 
 // UIVisualEffectView must not be faded through an ancestor. For the solo
@@ -287,8 +288,11 @@ static void layoutHeader(UIStackView *row) {
             if (!codesEnabled) vanish(part);
         } else vanish(part);
     }
-    if (row.semanticContentAttribute != UISemanticContentAttributeForceRightToLeft) {
-        row.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;
+    // Against the page's own direction, which puts the avatar, Spotify's first, at the trailing edge.
+    BOOL rtl = SGRRightToLeft(row.superview);
+    UISemanticContentAttribute turned = rtl ? UISemanticContentAttributeForceLeftToRight : UISemanticContentAttributeForceRightToLeft;
+    if (row.semanticContentAttribute != turned) {
+        row.semanticContentAttribute = turned;
         [row setNeedsLayout];
     }
     [row layoutIfNeeded];
@@ -315,7 +319,7 @@ static void layoutHeader(UIStackView *row) {
     BOOL grouped = camera && codesEnabled && face;
     if (camera) {
         if (grouped) {
-            CGFloat x = CGRectGetMinX(face.frame) - 4 - camera.bounds.size.width;
+            CGFloat x = rtl ? CGRectGetMaxX(face.frame) + 4 : CGRectGetMinX(face.frame) - 4 - camera.bounds.size.width;
             // The arrangeable's own x remains stable before the transform.
             // A different transform from a previous pass is not included in center.
             CGFloat baseX = camera.center.x - camera.bounds.size.width / 2;
@@ -352,7 +356,12 @@ static void layoutHeader(UIStackView *row) {
     CGFloat trailing = face ? CGRectGetMinX(face.frame) - SGRGrid : row.bounds.size.width;
     if (camera && codesEnabled && face) trailing = MIN(trailing, CGRectGetMinX(camera.frame) - SGRGrid);
     CGFloat height = ceil(font.lineHeight);
-    CGRect frame = CGRectMake(0, round(CGRectGetMidY(row.bounds) - height / 2), MAX(0, trailing), height);
+    CGFloat leading = 0;
+    if (rtl) {
+        leading = face ? CGRectGetMaxX(grouped ? camera.frame : face.frame) + SGRGrid : 0;
+        trailing = row.bounds.size.width;
+    }
+    CGRect frame = CGRectMake(leading, round(CGRectGetMidY(row.bounds) - height / 2), MAX(0, trailing - leading), height);
     if (!CGRectEqualToRect(title.frame, frame)) title.frame = frame;
 
     static BOOL logged;
@@ -442,7 +451,7 @@ static void liftField(UIStackView *row) {
 
 // The Search settings switch takes effect on the next Search layout.
 SGModRow *SGRSearchCodesRow(void) {
-    SGModRow *codes = SGOptionRow(@"Spotify Codes", @"Show Spotify's original camera action in Search", SGRKeySearchSpotifyCodes);
+    SGModRow *codes = SGFormerly(SGOptionRow(@"Spotify Codes button", @"Opens the camera to scan a code", SGRKeySearchSpotifyCodes), @"Spotify Codes");
     codes.changed = ^(BOOL enabled) {
         (void)enabled;
         SGPrefsChanged();

@@ -19,6 +19,7 @@
 
 - (instancetype)initWithMessage:(NSString *)message
                     buttonTitle:(NSString *)buttonTitle
+                         prompt:(BOOL)prompt
                   categoryColor:(UIColor *)categoryColor
                          action:(void (^)(void))action
                            vote:(void (^)(void))vote {
@@ -43,21 +44,21 @@
         [_blur.contentView addSubview:_dotView];
     }
 
-    UIFont *subheadline = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    // The banner is no wider than the screen, so its words stop growing before the longest fills a line by itself.
+    CGFloat textSize = MIN([UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline].pointSize, 21);
 
     _label = [UILabel new];
     _label.text = message;
     _label.textColor = UIColor.whiteColor;
-    _label.font = [UIFont systemFontOfSize:subheadline.pointSize weight:UIFontWeightMedium];
-    _label.adjustsFontForContentSizeCategory = YES;
+    _label.font = [UIFont systemFontOfSize:textSize weight:UIFontWeightMedium];
+    _label.numberOfLines = 0;
     _label.lineBreakMode = NSLineBreakByTruncatingTail;
     [_blur.contentView addSubview:_label];
 
     _actionButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [_actionButton setTitle:buttonTitle ?: @"Action" forState:UIControlStateNormal];
-    _actionButton.titleLabel.font = [UIFont systemFontOfSize:subheadline.pointSize weight:UIFontWeightBold];
-    _actionButton.titleLabel.adjustsFontForContentSizeCategory = YES;
-    UIColor *btnColor = [buttonTitle isEqualToString:@"Skip"]
+    _actionButton.titleLabel.font = [UIFont systemFontOfSize:textSize weight:UIFontWeightBold];
+    UIColor *btnColor = prompt
         ? [UIColor colorWithRed:0.25 green:0.65 blue:1.0 alpha:1.0]
         : [UIColor colorWithRed:0.12 green:0.84 blue:0.38 alpha:1.0];
     [_actionButton setTitleColor:btnColor forState:UIControlStateNormal];
@@ -83,8 +84,9 @@
 - (void)layoutSubviews {
     [super layoutSubviews];
     _blur.frame = self.bounds;
-    CGFloat radius = self.bounds.size.height / 2.0;
-    SGShapeGlass(_blur, radius, YES);
+    BOOL oneLine = self.bounds.size.height <= 48;
+    CGFloat radius = oneLine ? self.bounds.size.height / 2.0 : 24;
+    SGShapeGlass(_blur, radius, oneLine);
     self.layer.cornerRadius = radius;
 
     CGSize buttonSize = [_actionButton sizeThatFits:CGSizeMake(120, CGFLOAT_MAX)];
@@ -206,6 +208,7 @@ static NSString *formatSegmentDuration(NSTimeInterval duration) {
 
         SGSponsorBlockToastView *toast = [[SGSponsorBlockToastView alloc] initWithMessage:message
                                                                               buttonTitle:buttonTitle
+                                                                                   prompt:segmentUUID.length > 0
                                                                             categoryColor:categoryColor
                                                                                    action:action
                                                                                      vote:vote];
@@ -254,13 +257,12 @@ static NSString *formatSegmentDuration(NSTimeInterval duration) {
                 duration:(NSTimeInterval)duration
              undoHandler:(void (^)(void))undoHandler
              voteHandler:(void (^)(void))voteHandler {
-    NSString *name = SGSponsorBlockCategoryDisplayName(category);
+    NSString *name = SGL(SGSponsorBlockCategoryDisplayName(category));
     NSString *durStr = formatSegmentDuration(duration);
-    NSString *msg = durStr ? [NSString stringWithFormat:@"Skipped %@ (%@)", name, durStr]
-                           : [NSString stringWithFormat:@"Skipped %@", name];
+    NSString *msg = [NSString stringWithFormat:SGL(@"Skipped %@"), durStr ? [NSString stringWithFormat:@"%@ (%@)", name, durStr] : name];
     NSTimeInterval undoTimeout = SGSponsorBlockToastDuration();
     [self showWithMessage:msg
-              buttonTitle:@"Undo"
+              buttonTitle:SGL(@"Undo")
             categoryColor:SGSponsorBlockCategoryColor(category)
               segmentUUID:nil
           displayDuration:undoTimeout
@@ -273,14 +275,14 @@ static NSString *formatSegmentDuration(NSTimeInterval duration) {
                  skipHandler:(void (^)(void))skipHandler
                  voteHandler:(void (^)(void))voteHandler {
     if (!segment.uuid.length) return;
-    NSString *name = SGSponsorBlockCategoryDisplayName(segment.category);
+    NSString *name = SGL(SGSponsorBlockCategoryDisplayName(segment.category));
     NSString *durStr = formatSegmentDuration(remaining);
     NSString *msg = durStr ? [NSString stringWithFormat:@"%@ (%@)", name, durStr]
-                           : [NSString stringWithFormat:@"%@ detected", name];
+                           : [NSString stringWithFormat:SGL(@"%@ detected"), name];
     NSTimeInterval promptPref = SGSponsorBlockPromptDuration();
     NSTimeInterval displaySeconds = (promptPref > 0 && promptPref < SGSponsorBlockPromptDurationInfinite) ? promptPref : 0;
     [self showWithMessage:msg
-              buttonTitle:@"Skip"
+              buttonTitle:SGL(@"Skip")
             categoryColor:SGSponsorBlockCategoryColor(segment.category)
               segmentUUID:segment.uuid
           displayDuration:displaySeconds

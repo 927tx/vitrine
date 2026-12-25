@@ -15,8 +15,8 @@
 //
 // The engine is made the first time the output starts with the master switch on, at the output's rate,
 // and lives as long as Spotify: the render thread may be holding it at any time. With the switch off the
-// notify returns straight away, and Spotify's sound is untouched. Silence goes through the engine too, so a
-// reverb or a convolver rings out after a track stops.
+// notify returns straight away, Spotify's sound is untouched and the engine holds no effect. Silence goes
+// through the engine too, so a reverb or a convolver rings out after a track stops.
 //
 // Settings apply as they change: SGDSPApply marks the effect, and a serial queue reads its keys a moment
 // later and sets them, so a slider dragged across comes down to the last few values. The queue also makes
@@ -30,6 +30,7 @@
 #import <os/lock.h>
 #import <stdatomic.h>
 #import "Core/SGCore.h"
+#import "Core/SGFileName.h"
 #import "Shared/Player/SpeedPitch.h"
 #import "AudioEffects.h"
 #import "AudioEffectsApply.h"
@@ -321,12 +322,17 @@ static NSString *effectName(NSString *effect) {
     return names[effect] ?: effect;
 }
 
-static void setError(NSString *effect, NSString *message) {
+// `logged` is what the log says instead of a message that names a file of the user's: the log can be shared.
+static void setErrorLogged(NSString *effect, NSString *message, NSString *logged) {
     os_unfair_lock_lock(&sg_errorLock);
     if (!sg_errors) sg_errors = [NSMutableDictionary dictionary];
     sg_errors[effect] = message;
     os_unfair_lock_unlock(&sg_errorLock);
-    if (message) SGLog(@"dsp: %@ did not take: %@", effectName(effect), message);
+    if (message) SGLog(@"dsp: %@ did not take: %@", effectName(effect), logged);
+}
+
+static void setError(NSString *effect, NSString *message) {
+    setErrorLogged(effect, message, message);
 }
 
 NSString *SGDSPError(NSString *switchKey) {
@@ -363,8 +369,8 @@ static NSString *libraryFile(SGDSPFileKind kind, NSString *nameKey, NSString *ef
         return nil;
     }
     NSString *path = [SGDSPLibraryDirectory(kind) stringByAppendingPathComponent:name.lastPathComponent];
-    if (![NSFileManager.defaultManager fileExistsAtPath:path]) {
-        setError(effect, [NSString stringWithFormat:SGL(@"%@ is not in the library any more"), name]);
+    if (!SGIsFileName(name.lastPathComponent) || ![NSFileManager.defaultManager fileExistsAtPath:path]) {
+        setErrorLogged(effect, [NSString stringWithFormat:SGL(@"%@ is not in the library any more"), name], @"its file is not in the library any more");
         return nil;
     }
     return path;
@@ -431,8 +437,8 @@ static void applyEffect(SGDSPEngine *engine, NSString *effect) {
         }
         CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
         ok = SGDSPEngineSetConvolver(engine, on, path.fileSystemRepresentation, (int)SGDSPNumber(SGKeyDSPConvolverMode), error, sizeof error);
-        what = [NSString stringWithFormat:@"convolver %@%@%@", onOff(on), on ? @", " : @"", on ? [NSString stringWithFormat:@"%@ (%@) read in %.0f ms",
-                path.lastPathComponent, choice(SGDSPConvolverModeNames(), SGKeyDSPConvolverMode), (CFAbsoluteTimeGetCurrent() - start) * 1000] : @""];
+        what = [NSString stringWithFormat:@"convolver %@%@%@", onOff(on), on ? @", " : @"", on ? [NSString stringWithFormat:@"%@, read in %.0f ms",
+                choice(SGDSPConvolverModeNames(), SGKeyDSPConvolverMode), (CFAbsoluteTimeGetCurrent() - start) * 1000] : @""];
     } else if ([effect isEqualToString:SGKeyDSPDDC]) {
         NSString *path = libraryFile(SGDSPFileDDC, SGKeyDSPDDCFile, effect, on);
         if (on && !path) {
@@ -441,7 +447,7 @@ static void applyEffect(SGDSPEngine *engine, NSString *effect) {
         }
         NSData *text = on ? textFile(path) : nil;
         ok = SGDSPEngineSetDDC(engine, on, text.bytes, error, sizeof error);
-        what = [NSString stringWithFormat:@"DDC %@%@%@", onOff(on), on ? @", " : @"", on ? path.lastPathComponent : @""];
+        what = [NSString stringWithFormat:@"DDC %@", onOff(on)];
     } else if ([effect isEqualToString:SGKeyDSPLiveprog]) {
         NSString *path = libraryFile(SGDSPFileLiveprog, SGKeyDSPLiveprogFile, effect, on);
         if (on && !path) {
@@ -451,8 +457,8 @@ static void applyEffect(SGDSPEngine *engine, NSString *effect) {
         NSData *script = on ? textFile(path) : nil;
         CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
         ok = SGDSPEngineSetLiveprog(engine, on, script.bytes, error, sizeof error);
-        what = [NSString stringWithFormat:@"Liveprog %@%@%@", onOff(on), on ? @", " : @"", on ? [NSString stringWithFormat:@"%@ compiled in %.0f ms",
-                path.lastPathComponent, (CFAbsoluteTimeGetCurrent() - start) * 1000] : @""];
+        what = [NSString stringWithFormat:@"Liveprog %@%@%@", onOff(on), on ? @", " : @"", on ? [NSString stringWithFormat:@"compiled in %.0f ms",
+                (CFAbsoluteTimeGetCurrent() - start) * 1000] : @""];
     } else if ([effect isEqualToString:SGKeyDSPReverb]) {
         float amount = (float)SGDSPNumber(SGKeyDSPReverbAmount);
         SGDSPEngineSetReverb(engine, on && amount > 0, (int)SGDSPNumber(SGKeyDSPReverbPreset), amount);
@@ -476,7 +482,7 @@ static void applyEffect(SGDSPEngine *engine, NSString *effect) {
     } else {
         return;
     }
-    setError(effect, ok ? nil : @(error));
+    setErrorLogged(effect, ok ? nil : SGL(@(error)), ok ? nil : @(error));
     if (ok) SGLog(@"dsp: %@", what);
 }
 
@@ -570,7 +576,11 @@ static void setTending(BOOL on) {
 static BOOL applyMaster(void) {
     if (!SGDSPSwitch(SGKeyDSP)) {
         setTending(NO);
-        if (atomic_exchange(&sg_running, false)) SGLog(@"dsp: off, Spotify's sound passes as it is");
+        if (atomic_exchange(&sg_running, false)) {
+            // What the effects hold goes with them: a long impulse response is megabytes.
+            SGDSPEngineDropEffects(atomic_load(&sg_engine));
+            SGLog(@"dsp: off, Spotify's sound passes as it is");
+        }
         return NO;
     }
     double rate = loadDouble(&sg_rateBits);
@@ -598,8 +608,12 @@ static BOOL applyMaster(void) {
         everything = YES;
     } else if (SGDSPEngineSampleRate(engine) != rate) {
         SGDSPEngineSetSampleRate(engine, rate);
+        // An effect that broke at the old rate gets another try at this one.
+        [sg_broken removeAllObjects];
         SGLog(@"dsp: the engine follows the output to %.0f Hz", rate);
         everything = YES;
+    } else if (!atomic_load(&sg_running)) {
+        everything = YES;   // the switch going off dropped them
     }
     if (everything) applyAll(engine);
     else applyOutput(engine);
@@ -625,8 +639,12 @@ static void drain(void) {
     for (NSString *effect in effects) [sg_broken removeObject:effect];
     if ([effects containsObject:SGKeyDSP] && applyMaster()) return;
     SGDSPEngine *engine = atomic_load(&sg_engine);
-    // Without an engine nothing is set: it is set up with every effect when it is made.
-    if (!engine) return;
+    // Without an engine, or with the switch off, nothing is set: every effect is when the engine is made or the
+    // switch goes on. What an effect that was changed had said no longer holds.
+    if (!engine || !atomic_load(&sg_running)) {
+        for (NSString *effect in effects) setError(effect, nil);
+        return;
+    }
     for (NSString *effect in effects) {
         if ([effect isEqualToString:SGKeyDSPBalance]) SGDSPEngineSetBalance(engine, SGAutoEqBalance() / 100.0);
         else if (![effect isEqualToString:SGKeyDSP]) applyEffect(engine, effect);
@@ -656,7 +674,7 @@ NSString *SGDSPStatus(void) {
     if (!engine || !atomic_load(&sg_running)) return SGL(@"Waiting for Spotify to play");
     double rate = SGDSPEngineSampleRate(engine);
     double load = SGDSPEngineReadStats(engine, false).load;
-    return [NSString stringWithFormat:SGL(@"Running at %@ kHz, %.1f%% load"), [NSString stringWithFormat:@"%g", rate / 1000], load * 100];
+    return [NSString localizedStringWithFormat:SGL(@"Running at %@ kHz, %.1f%% load"), [NSString localizedStringWithFormat:@"%g", rate / 1000], load * 100];
 }
 
 void SGDSPEqualizerResponse(NSArray<NSNumber *> *gains, NSInteger count, double *frequencies, double *decibels) {
