@@ -141,6 +141,9 @@ int main(void) {
             "{\"Text\":\"ok\",\"StartTime\":1,\"EndTime\":2,\"IsPartOfWord\":null}]}}]}}").karaokeLines.firstObject;
         CHECK(nulled && nulled.start == 1000 && nulled.end == 2000);
 
+        // With "Any", one in a language this Mac is not set to is left out: Russian, that is.
+        CHECK(!parse(@"{\"Body\":{\"Type\":\"Line\",\"Content\":[{\"Type\":\"Vocal\",\"Text\":\"one line\",\"StartTime\":20,\"EndTime\":23,"
+            "\"TranslatedText\":\"Красная лодка сегодня утром тихо стоит у берега и ждёт нас. Красная лодка сегодня утром тихо стоит у берега и ждёт нас. Красная лодка сегодня утром тихо стоит у берега и ждёт нас. Красная лодка сегодня утром тихо стоит у берега и ждёт нас\"}]}}").karaokeLines[0].translation);
         // With a language chosen, a translation the API names no language for is left out of both syncs.
         sg_language = @"es";
         CHECK(!parse(@"{\"Body\":{\"Type\":\"Line\",\"Content\":[{\"Text\":\"two line\",\"StartTime\":20,\"EndTime\":23,"
@@ -202,10 +205,11 @@ int main(void) {
         CHECK(!ask(@"0123456789abcdefghijkC") && sg_sent == 4);
 
         // A refused key: the reason for the row, and no request for ten minutes.
+        int unclear = sg_unclear;
         sg_reply = reply(401, @{});
         sg_body = @{@"Body": @{@"error": @"origin_not_allowed"}};
         CHECK(!ask(@"0123456789abcdefghijkD") && sg_sent == 5);
-        CHECK(!ask(@"0123456789abcdefghijkE") && sg_sent == 5 && sg_lost == 1 && SGSpicyLyricsRefused());
+        CHECK(!ask(@"0123456789abcdefghijkE") && sg_sent == 5 && sg_lost == 1 && SGSpicyLyricsRefused() && sg_unclear > unclear);   // not "no lyrics"
         // Every answer kept is forgotten at once, for another translation language.
         SGSpicyLyricsForget(@"0123456789abcdefghijkB");
         CHECK(ask(@"0123456789abcdefghijkA") && sg_sent == 5);

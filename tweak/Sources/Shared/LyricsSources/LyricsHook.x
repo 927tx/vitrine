@@ -180,9 +180,8 @@ static BOOL viewTakes(SGLyricsResult *chain, NSArray<SGKaraokeLine *> *spotifyLi
 }
 
 // Which lines Spotify's page and the lyrics view get, the view's kept and credited. Whether the page gets the
-// sources' (pageBody), in place of Spotify's.
-static BOOL decide(NSString *track, SGLyricsResult *chain, NSData *spotifyBody, BOOL donor) {
-    NSArray<SGKaraokeLine *> *spotifyLines = spotifyBody ? SGKaraokeLinesFromBody(spotifyBody) : nil;
+// sources' (pageBody), in place of Spotify's. `spotifyLines` are what `spotifyBody` reads as.
+static BOOL decide(NSString *track, SGLyricsResult *chain, NSData *spotifyBody, NSArray<SGKaraokeLine *> *spotifyLines, BOOL donor) {
     if (!spotifyLines.count) spotifyLines = nil;
     SGKaraokeTiming spotifyTiming = SGKaraokeLinesTiming(spotifyLines);
     // A source picked for the track from the player's ⋯ stands over Spotify's own, however either is timed. Read
@@ -198,8 +197,11 @@ static BOOL decide(NSString *track, SGLyricsResult *chain, NSData *spotifyBody, 
         viewLines = spotifyLines;
         credit = @"Spotify";
     }
-    if (viewLines) SGKaraokeKeepLines(track, viewLines);
+    // Handed on already as Spotify's reply came (showAtOnce); they can have their translations since.
+    BOOL shown = viewLines && viewLines == spotifyLines && [SGLyricsCreditFor(track) isEqualToString:@"Spotify"]
+        && SGKaraokeLinesForTrack(track).count == viewLines.count;
     SGLyricsSetCredit(track, credit);
+    if (viewLines && !shown) SGKaraokeKeepLines(track, viewLines);
     // Spotify's JSON may have the song timed where its page does not.
     if (!donor && spotifyBody.length && SGKaraokeLinesTiming(viewLines) == SGKaraokeTimingNone) SGKaraokeAskSpotifyForTiming(track);
 
@@ -208,6 +210,18 @@ static BOOL decide(NSString *track, SGLyricsResult *chain, NSData *spotifyBody, 
     NSString *viewGets = viewLines ? [NSString stringWithFormat:@"%@'s lines, %@", viewLines == spotifyLines ? @"Spotify" : provider, timingName(viewLines)] : @"nothing";
     SGLog(@"lyrics: page of %@ gets %@; the lyrics view gets %@", track, pageGets, viewGets);
     return replace;
+}
+
+// Main queue. The mod's own views get Spotify's timed lines as its reply comes and not once the sources have said: they can
+// change lines at any time, where Spotify's page reads its text once and is held for it. What the sources have takes their
+// place (decide).
+static void showAtOnce(NSString *track, NSArray<SGKaraokeLine *> *spotifyLines) {
+    // With a source picked for the track, its lines are the ones to show.
+    if (SGKaraokeLinesTiming(spotifyLines) == SGKaraokeTimingNone || SGLyricsKeptAnswer(track) || SGLyricsChosenSource(track)
+        || SGKaraokeLinesTiming(SGKaraokeLinesForTrack(track)) != SGKaraokeTimingNone) return;
+    SGLyricsSetCredit(track, @"Spotify");
+    SGKaraokeKeepLines(track, spotifyLines);
+    SGLog(@"lyrics: the lyrics view gets Spotify's own %@ lines of %@ at once", timingName(spotifyLines), track);
 }
 
 // Runs `answer` once the page's text of `chain` has its starred words, or kWordsWait is over; at once when it has none.
@@ -373,7 +387,7 @@ static void answerDonor(NSURLSessionDataTask *task, SGLyricsTaskState *state, SG
         forward(response, handler);
         return;
     }
-    decide(state.track, chain, nil, YES);
+    decide(state.track, chain, nil, nil, YES);
     SGLog(@"lyrics: no source has lyrics for %@, it ends in a 404", state.track);
     NSHTTPURLResponse *notFound = [[NSHTTPURLResponse alloc] initWithURL:urlOf(task) statusCode:404 HTTPVersion:@"HTTP/2.0" headerFields:nil];
     answerAs(task, notFound);
@@ -446,7 +460,7 @@ static void answerHeld(id delegate, NSURLSession *session, NSURLSessionDataTask 
         return;
     }
     if (!wantsAnswer(task, state, handler, NO)) return;
-    BOOL ours = decide(state.track, chain, nil, state.donor);
+    BOOL ours = decide(state.track, chain, nil, nil, state.donor);
     whenWordsAreIn(state, ours ? chain : nil, ^{
         if (!wantsAnswer(task, state, handler, YES)) return;   // it can end while it waits
         answerMissing(delegate, session, task, state, ours ? pageBody(chain, nil) : nil, response, handler, forward);
@@ -485,9 +499,9 @@ static BOOL forwardsData(NSURLSessionTask *task, NSData *data) {
     }
 }
 
-// Main queue.
+// Main queue. `own` are the body's lines, for one that is not JSON.
 static void finishSpotify(id delegate, NSURLSession *session, NSURLSessionDataTask *task, SGLyricsTaskState *state,
-                          NSData *body, NSError *error, SGForwardEnd forward) {
+                          NSData *body, NSArray<SGKaraokeLine *> *own, NSError *error, SGForwardEnd forward) {
     if (error) {
         forward(error);
         return;
@@ -497,32 +511,35 @@ static void finishSpotify(id delegate, NSURLSession *session, NSURLSessionDataTa
         forward(nil);
         return;
     }
-    NSArray<SGKaraokeLine *> *own = SGKaraokeLinesFromBody(body);
-    __block BOOL answered = NO;
-    void (^answer)(SGLyricsResult *) = ^(SGLyricsResult *chain) {
-        answered = YES;
-        BOOL ours = decide(state.track, chain, body, NO);
-        whenWordsAreIn(state, ours ? chain : nil, ^{
-            give(delegate, session, task, state, ours ? pageBody(chain, coloursIn(body)) : body);
-            forward(nil);
+    showAtOnce(state.track, own);
+    // Before the sources' answer is asked for, which is held against these.
+    SGLyricsNoteSpotifyLines(state.track, own, ^{
+        __block BOOL answered = NO;
+        void (^answer)(SGLyricsResult *) = ^(SGLyricsResult *chain) {
+            answered = YES;
+            BOOL ours = decide(state.track, chain, body, own, NO);
+            whenWordsAreIn(state, ours ? chain : nil, ^{
+                give(delegate, session, task, state, ours ? pageBody(chain, coloursIn(body)) : body);
+                forward(nil);
+            });
+        };
+        SGLyricsFetchForPage(state.track, ^(SGLyricsResult *chain) {
+            if (!answered) {
+                answer(chain);
+                return;
+            }
+            // Too late for Spotify's page, which reads its text once. The mod's own views get the lines all the same.
+            if (viewTakes(chain, own)) decide(state.track, chain, body, own, NO);
         });
-    };
-    SGLyricsFetchForPage(state.track, ^(SGLyricsResult *chain) {
-        if (!answered) {
-            answer(chain);
-            return;
-        }
-        // Too late for Spotify's page, which reads its text once. The mod's own views get the lines all the same.
-        if (viewTakes(chain, own)) decide(state.track, chain, body, NO);
-    });
-    if (SGKaraokeLinesTiming(own) == SGKaraokeTimingNone) return;
-    NSTimeInterval left = state.came + kSourcesWait - CACurrentMediaTime();
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(left * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (answered) return;
-        SGLog(@"lyrics: the sources are still out for %@, Spotify's own lines go out", state.track);
-        // Kept while the walk runs, it is a source picked meanwhile, which stands over Spotify's.
-        id kept = SGLyricsKeptAnswer(state.track);
-        answer([kept isKindOfClass:SGLyricsResult.class] ? kept : nil);
+        if (SGKaraokeLinesTiming(own) == SGKaraokeTimingNone) return;
+        NSTimeInterval left = state.came + kSourcesWait - CACurrentMediaTime();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(left * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (answered) return;
+            SGLog(@"lyrics: the sources are still out for %@, Spotify's own lines go out", state.track);
+            // Kept while the walk runs, it is a source picked meanwhile, which stands over Spotify's.
+            id kept = SGLyricsKeptAnswer(state.track);
+            answer([kept isKindOfClass:SGLyricsResult.class] ? kept : nil);
+        });
     });
 }
 
@@ -535,7 +552,7 @@ static void finishDonor(id delegate, NSURLSession *session, NSURLSessionDataTask
         forward(error);
         return;
     }
-    if (!decide(state.track, chain, nil, YES)) {
+    if (!decide(state.track, chain, nil, nil, YES)) {
         SGLog(@"lyrics: no source has lyrics for %@ any more, its request fails", state.track);
         NSString *reason = [NSString stringWithFormat:@"No lyrics source has lyrics for %@", state.track];
         forward([NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorResourceUnavailable userInfo:@{NSLocalizedDescriptionKey: reason}]);
@@ -568,8 +585,9 @@ static void completed(id delegate, NSURLSession *session, NSURLSessionTask *task
         if (!error) give(delegate, session, dataTask, state, amendedCardList(body, state.track));
         forward(error);
     } else if (state.kind == SGLyricsTaskSpotify) {
+        NSArray<SGKaraokeLine *> *own = error || isJSON(body) ? nil : SGKaraokeLinesFromBody(body);
         dispatch_async(dispatch_get_main_queue(), ^{
-            finishSpotify(delegate, session, dataTask, state, body, error, forward);
+            finishSpotify(delegate, session, dataTask, state, body, own, error, forward);
         });
     } else if (held) {
         // Ended while the sources walk: the end goes through now, and their answer to nobody.
@@ -653,7 +671,8 @@ static void completed(id delegate, NSURLSession *session, NSURLSessionTask *task
         note = [SGTrackNote new];
         note->metadata = metadata;
         note->epoch = epoch;
-        note->track = trackOf(self);
+        // The DJ in the song's place (PlayerVoice.h) has the song's address, and its missing lyrics are no news of the song.
+        note->track = [@"true" isEqual:metadata[@"is_narration"]] ? nil : trackOf(self);
         note->has = [@"true" isEqual:metadata[@"has_lyrics"]];
         if (note->track) {
             SGLyricsNoteSpotifyHas(note->track, note->has);

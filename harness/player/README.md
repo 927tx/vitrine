@@ -56,6 +56,12 @@ come late, out of order, or not at all.
 - `video` is the player of a music video: no large cover, a small one before the title. Opening the lyrics must hide the
   video's band and the small cover, with the 72 pt thumbnail and the title where a song's stand, and closing them must
   bring both back. The log ends with `video checks: n of 4 right -- PASS` or `FAIL`.
+- `late` opens the lyrics page while a song's lines are still being looked for: the button works, the page says so after a
+  moment and keeps its controls, the lines take the words' place when they come, and the page closes when there are none.
+  The log ends with `late checks: n of 10 right -- PASS` or `FAIL`.
+- `voice` shows the DJ in the song's place and then the song again (`PlayerVoice.h`). Open lyrics must go for the DJ and come back with the song,
+  also after two sentences and in landscape, and must stay closed after a touch on the player, after the player was closed, and under a sheet.
+  The log ends with `voice checks: n of 8 right -- PASS` or `FAIL`.
 - `immersive` opens the lyrics and waits past the rest: everything but the lines fades and they grow up and down, or,
   with `HARNESS_KEEP_TITLE=1` (Hide controls at Keep the title), only the bottom stack under the title row (progress
   bar, buttons, volume row, footer) fades and they grow down. A touch where the buttons were lands on the lines, the
@@ -91,6 +97,8 @@ come late, out of order, or not at all.
   the edition of that same name before the standard album, then a 429 and the next album finding nothing at once
   with nothing asked. The log ends with `catalog checks: n of 5 right -- PASS` or `FAIL`.
 
+- `styles` stores no player style and then Record, and counts the Player page's rows. Run it on an iPhone and on an iPad:
+  the iPad has no style row, and a style stored there does not take the cover's rows away.
 - `settings` opens the redesign's Player page (`PlayerSettings.m`, with the real `Settings/` framework) over the
   player at 3 s, with the clip of `motion` in. It checks the card leads the page with a
   swatch for each background in the row under it, every name whole, the Mini player section's rows are on the
@@ -122,7 +130,7 @@ come late, out of order, or not at all.
 - `customize` opens Customize Player as the ⋯ menu does. The sheet starts under the cover's room; its rows are the ones
   that change what is up (the cover, a style, the lyrics), as each comes and goes under it; Square and 80 % are on the
   cover at once and still there after the lyrics; Photo with none picked changes the background only once one is. The log
-  ends with `customize checks: n of 11 right -- PASS` or `FAIL`.
+  ends with `customize checks: n of 10 right -- PASS` or `FAIL`.
 - `card` plays nothing and opens the Player page at 1 s, then logs the card's title, artist and cover size: with
   no track ever played, Not Playing over the accent's gradient; with `HARNESS_LAST=1`, a last track played with a
   long title (gliding), its cover from the picture server and a Canvas of the run's own (`HARNESS_CANVAS_FILE`).
@@ -148,8 +156,13 @@ come late, out of order, or not at all.
 - `refuse`, with `HARNESS_DJ=1`, is the DJ's X in the title row (`PlayerHeader.x`). It checks its place between the title and the add
   button, that the title ends before it, its 44 pt of touch and a tap, closed and with the lyrics open, and that it goes and the title
   gets its room back on a song the listener asked for. Launch it with `-AppleTextDirection YES -NSForceRightToLeftWritingDirection YES`
-  for right to left. `HARNESS_PLAIN=1` is the Plain checkmark option and `HARNESS_ASKED=1` a song that was asked for, in every scenario.
+  for right to left. `HARNESS_PLAIN=1` is Save button's No circle, `HARNESS_STAR=1` its Star, and `HARNESS_ASKED=1` a song that was asked for, in every scenario.
   The log ends with `refuse checks: n of 12 right -- PASS` or `FAIL`.
+- `device` is Device name (`PlayerDeviceName.m`), the name under the footer's device button. The audio session reports made-up
+  Bluetooth headphones: nothing while the switch is off, the name in its place with the row's glyphs unmoved, its touches and a tap, one too
+  long, and none for the phone's own speaker. The log ends with `device checks: n of 13 right -- PASS` or `FAIL`.
+  `HARNESS_ROUTE=<name>` turns the switch on over headphones of that name in every other scenario, and
+  `HARNESS_STYLE=SGRSkinHandheld` or `SGRSkinWater` lays that player style over the player.
 - `still` does nothing to the player, for a picture of it. `HARNESS_TOP` is where the header begins (59 on an iPhone 15 Pro, 62 if unset),
   `HARNESS_SONG`, `HARNESS_BY` and `HARNESS_NAME` the title, the artist and what plays (Spotify writes "Queue" or nothing over the DJ's songs), `HARNESS_REASON` why the DJ picked the set,
   `HARNESS_COVER=light` a light cover and `HARNESS_LYRICS=0` a song without lyrics. They work in every scenario.

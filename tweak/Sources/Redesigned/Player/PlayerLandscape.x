@@ -37,6 +37,7 @@
 #import "Shared/Navigation/Links.h"
 #import "Shared/Player/PlayerEvents.h"
 #import "Shared/Player/PlayerState.h"
+#import "Shared/Player/PlayerVoice.h"
 #import "Shared/Sing/Sing.h"
 #import "Shared/VitrineDJ/VitrineDJ.h"
 #import "Redesigned/ContextMenu/ContextMenu.h"
@@ -141,6 +142,7 @@ static id<SPTPlayer> player(void) {
     SGRPlayerSides _sides;           // for the size it has now
     BOOL _touching, _episode;
     NSString *_uri;                  // the track _artist is of
+    BOOL _voice;                     // or the DJ's words before it
     NSTimer *_rest, *_progress;
     UITapGestureRecognizer *_wake;
 }
@@ -213,9 +215,11 @@ static id<SPTPlayer> player(void) {
     _title = [SGMarqueeLabel new];
     _title.textColor = UIColor.whiteColor;
     _artist = [SGMarqueeLabel new];
+    _title.partner = _artist;
+    _artist.partner = _title;
     [view addSubview:_title];
     [view addSubview:_artist];
-    _add = [self button:SGRPlainCheckOn() ? @"plus" : @"plus.circle" size:kAddSize label:@"Add to playlist" in:view tap:^(SGRLandscapeLyricsController *screen) {
+    _add = [self button:SGRPlainCheckOn() ? SGRSaveSymbol(NO) : @"plus.circle" size:kAddSize label:@"Add to playlist" in:view tap:^(SGRLandscapeLyricsController *screen) {
         SGRActivate(addControl());
         [screen readButtonsLater];
     }];
@@ -513,10 +517,14 @@ static id<SPTPlayer> player(void) {
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
     if (!state) return;
+    state = SGPlayerVoiceShown(state);
+    BOOL voice = SGPlayerVoice();
     NSString *uri = SGURIString(state.track.URI);
+    _title.held = _artist.held = state.isPaused;
     _title.text = state.track.trackTitle;
-    if (![uri isEqualToString:_uri]) {
+    if (![uri isEqualToString:_uri] || voice != _voice) {
         _uri = uri;
+        _voice = voice;
         // Every artist, as Spotify's own line has them. An episode has none, and its show is its album.
         NSArray<NSString *> *artists = [SGArtistsOfTrack(state.track) valueForKey:SGArtistName];
         _artist.text = artists.count ? [artists componentsJoinedByString:@", "] : state.track.artistName.length ? state.track.artistName : state.track.metadata[@"album_title"];
@@ -591,8 +599,8 @@ static id<SPTPlayer> player(void) {
         [self.view setNeedsLayout];
     }
     if (!add) return;
-    BOOL saved = add.selected, plain = SGRPlainCheckOn();
-    [_add.glyph setSymbol:saved ? (plain ? @"checkmark" : @"checkmark.circle.fill") : plain ? @"plus" : @"plus.circle" animated:YES];
+    BOOL saved = add.selected;
+    [_add.glyph setSymbol:SGRPlainCheckOn() ? SGRSaveSymbol(saved) : saved ? @"checkmark.circle.fill" : @"plus.circle" animated:YES];
     _add.glyph.tintColor = saved ? SGRPlayerLitColor() : SGRPrimary();
     if (add.accessibilityLabel.length) _add.accessibilityLabel = add.accessibilityLabel;
 }
@@ -619,7 +627,7 @@ static id<SPTPlayer> player(void) {
 
 - (void)showProgress {
     if ([self linesOverControls]) return;
-    SPTPlayerState *state = SGPlayerState();
+    SPTPlayerState *state = SGPlayerVoiceShown(SGPlayerState());
     [_scrubber showPosition:state.isPaused ? state.positionAsOfTimestamp : state.position duration:state.duration];
 }
 
@@ -791,6 +799,7 @@ static id<SPTPlayer> player(void) {
 - (void)touching:(BOOL)touching {
     if (touching == _touching) return;
     _touching = touching;
+    if (touching) SGRPlayerLyricsStayAway();
     if (!_alone) [self restartRest];
 }
 

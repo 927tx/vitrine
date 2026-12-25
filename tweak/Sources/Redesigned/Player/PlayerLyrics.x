@@ -43,6 +43,7 @@
 #import "Shared/Lyrics/Lyrics.h"
 #import "Shared/LyricsSources/LyricsSources.h"
 #import "Shared/LocalFiles/LocalFiles.h"
+#import "Shared/Player/PlayerVoice.h"
 #import "Redesigned/Theme/PlayerSkin.h"
 #import "Player.h"
 
@@ -65,6 +66,8 @@ static const NSTimeInterval kVideoOut = 0.2, kVideoIn = 0.35, kVideoInDelay = 0.
 static const NSTimeInterval kLyricsGrace = 3;
 // Below this the player has not laid out yet and nothing can be measured from it.
 static const CGFloat kLivingHeight = 200;
+// The page opened before there are lines says so after this long.
+static const NSTimeInterval kWaitDelay = 0.4, kWaitFade = 0.25;
 // The lines on their own: the controls under them fade after this long without a touch.
 static const NSTimeInterval kRest = 4;
 
@@ -86,6 +89,7 @@ static __weak UIGestureRecognizer *sg_wake; // on the player, on while alone: th
 static BOOL sg_thumbKeptHidden;             // hidden by PlayerMorph while a stand-in cover flies to/from it
 static BOOL sg_playerVisible;               // YES while the player view controller is presented on screen
 static BOOL sg_closedLeaving;               // the lines were put away as the player began to leave
+static BOOL sg_returns;                     // the DJ's words put the lines away: they come back with the song (bringBack)
 
 SGRLyricsHide SGRLyricsHideMode(void) {
     NSInteger stored = SGInt(SGRKeyLyricsAutoHide, -1);
@@ -111,6 +115,7 @@ static BOOL keepsLyricsOnMinimize(void) {
 @property (nonatomic, readonly) UIImageView *cover;
 @property (nonatomic, readonly) UIView *stage;       // holds the lines' view alone
 @property (nonatomic, readonly) SGRKaraokeView *lyrics;
+@property (nonatomic) BOOL looking;                  // says that the lines are being looked for, where they will be
 - (void)hideCoverList:(UIView *)list;
 - (void)hideSmallCover:(UIView *)cover;
 - (void)restoreCovers;
@@ -120,6 +125,7 @@ static BOOL keepsLyricsOnMinimize(void) {
     UIView *_thumb, *_stage;
     UIImageView *_cover;
     SGRKaraokeView *_lyrics;
+    UILabel *_wait;
     __weak UIView *_hiddenCoverList;
     __weak UIView *_hiddenSmallCover;
     CGFloat _coverListAlpha;
@@ -180,6 +186,31 @@ static BOOL keepsLyricsOnMinimize(void) {
     SGRPlayerToggleLyrics();
     // VoiceOver was on the thumbnail, which goes.
     UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, SGRPlayerLyricsGlyph());
+}
+
+// Still, and only after a moment: most songs have lines before it would be read.
+- (void)setLooking:(BOOL)looking {
+    if (looking == _looking) return;
+    _looking = looking;
+    if (looking && !_wait) {
+        // In a view of its own, whose alpha is the lines' view's to set (SGRKaraokeView's setShowing).
+        UIView *box = [[UIView alloc] initWithFrame:_stage.bounds];
+        box.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        box.userInteractionEnabled = NO;
+        _wait = [[UILabel alloc] initWithFrame:box.bounds];
+        _wait.autoresizingMask = box.autoresizingMask;
+        _wait.text = SGL(@"Looking for lyrics");
+        _wait.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+        _wait.adjustsFontForContentSizeCategory = YES;
+        _wait.textColor = SGRSecondary();
+        _wait.textAlignment = NSTextAlignmentCenter;
+        _wait.numberOfLines = 0;
+        _wait.alpha = 0;
+        [box addSubview:_wait];
+        [_stage insertSubview:box atIndex:0];
+    }
+    [UIView animateWithDuration:kWaitFade delay:looking ? kWaitDelay : 0 options:UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{ self->_wait.alpha = looking ? 1 : 0; } completion:nil];
 }
 
 - (UIView *)thumb { return _thumb; }
@@ -370,6 +401,18 @@ BOOL SGRPlayerLyricsAvailable(void) {
     if ([SGURIString(state.track.URI) hasPrefix:@"spotify:media:"]) return NO;
     NSString *track = SGKaraokeTrackIn(state);
     return track != nil && SGKaraokeLinesForTrack(track) != nil;
+}
+
+// Asked for by the karaoke view's source, or for Spotify's own request, whose walk is none of SGKaraokeLooking's.
+static BOOL lookedFor(NSString *track) {
+    return SGKaraokeLooking(track) || SGLyricsFetching(track);
+}
+
+BOOL SGRPlayerLyricsComing(void) {
+    SPTPlayerState *state = SGPlayerState();
+    if (SGPlayerVoice() || [SGURIString(state.track.URI) hasPrefix:@"spotify:media:"]) return NO;
+    NSString *track = SGKaraokeTrackIn(state);
+    return track != nil && !SGKaraokeLinesForTrack(track) && lookedFor(track);
 }
 
 BOOL SGRPlayerLyricsOpen(void) {
@@ -600,11 +643,11 @@ static BOOL mayCount(void) {
 
 // Whether the controls may fade as it runs out: not under a sheet, nor while Sing gets ready.
 static BOOL mayRest(void) {
-    return mayCount() && !SGRPlayerCoveredBySheet() && SGSingCurrentState() != SGSingStatePreparing;
+    return mayCount() && !SGRPlayerLyricsComing() && !SGRPlayerCoveredBySheet() && SGSingCurrentState() != SGSingStatePreparing;
 }
 
 // The clock starts again at every touch. Run out while something keeps the controls up (a sheet, Sing getting
-// ready, lines still being measured), it starts over, so they fade once that has gone.
+// ready, lines still being looked for or measured), it starts over, so they fade once that has gone.
 static void restartRest(void) {
     [sg_rest invalidate];
     sg_rest = nil;
@@ -643,6 +686,7 @@ static void restartRest(void) {
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     sg_touching = YES;
+    SGRPlayerLyricsStayAway();
     [sg_rest invalidate];
     sg_rest = nil;
 }
@@ -757,6 +801,12 @@ static void setAlone(BOOL alone, BOOL animated) {
     SGLog(@"redesign player: the lines %@", alone ? @"on their own" : @"with the controls");
 }
 
+// Whether the page has to say that lines are on their way, asked wherever that can change.
+static void tellLooking(void) {
+    SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(sg_host, &kOverlayKey);
+    overlay.looking = sg_open && SGRPlayerLyricsComing();
+}
+
 static void setOpen(BOOL open, BOOL animated) {
     UIView *host = sg_host;
     if (open == sg_open) return;
@@ -769,6 +819,7 @@ static void setOpen(BOOL open, BOOL animated) {
         SGLog(@"redesign player: the lyrics have nowhere to go (stage %.0fx%.0f, lift %.0f)", l.stage.size.width, l.stage.size.height, l.lift);
         return;
     }
+    sg_returns = NO;
     NSUInteger transition = ++sg_lyricsTransition;
     if (!open) setAlone(NO, NO);
     else if (host.window) sg_playerVisible = YES;
@@ -777,6 +828,8 @@ static void setOpen(BOOL open, BOOL animated) {
     syncAwake();
     SGRPlayerLyricsChanged();
     styled = styled || SGRPlayerSkinShowing();
+    if (open) overlayIn(host);
+    tellLooking();
 
     if (!open && (!animated || !l.ok)) {
         // There is no cover geometry to animate to during a DJ voice.
@@ -895,8 +948,21 @@ static void setOpen(BOOL open, BOOL animated) {
 }
 
 void SGRPlayerToggleLyrics(void) {
-    if (!sg_open && !SGRPlayerLyricsAvailable()) return;
+    if (!sg_open && !SGRPlayerLyricsAvailable() && !SGRPlayerLyricsComing()) return;
     setOpen(!sg_open, YES);
+}
+
+void SGRPlayerLyricsStayAway(void) {
+    sg_returns = NO;
+}
+
+// The song is heard after the DJ's words. Its lines can still be on their way (linesKept:), and so can the cover that they
+// open from (viewDidLayoutSubviews).
+static void bringBack(void) {
+    UIView *host = sg_host;
+    if (!sg_returns || SGPlayerVoice() || !sg_playerVisible || !SGRPlayerLyricsAvailable()) return;
+    if (!SGRCoveredByWindow(host) && SGRPlayerCoveredBySheet()) sg_returns = NO;   // the listener is at something else
+    else if (layoutIn(host).ok) setOpen(YES, YES);
 }
 
 // A layout pass, a new track or a turn of the phone: the state is put back where it belongs without
@@ -970,11 +1036,13 @@ static void replace(void) {
         SGLog(@"redesign player: the lyrics have the player's view %.0fx%.0f", host.bounds.size.width, host.bounds.size.height);
     }
     replace();
+    if (sg_returns) dispatch_async(dispatch_get_main_queue(), ^{ bringBack(); });
 }
 
 // When Keep lyrics open is on, preserve the open lyrics stage across minimize/reopen;
 // otherwise close lyrics before minimize so the bar morphs out of a full-size cover.
 - (void)viewWillDisappear:(BOOL)animated {
+    sg_returns = NO;
     if (!keepsLyricsOnMinimize() && sg_open) {
         setOpen(NO, NO);
         sg_closedLeaving = YES;
@@ -1014,7 +1082,8 @@ static void replace(void) {
     // Appearing again without having gone is a pull down that was let go: the lines come back.
     BOOL returns = sg_closedLeaving;
     sg_closedLeaving = NO;
-    if (returns && !sg_open && SGRPlayerLyricsAvailable()) setOpen(YES, YES);
+    if (returns && !sg_open && (SGRPlayerLyricsAvailable() || SGRPlayerLyricsComing())) setOpen(YES, YES);
+    bringBack();
     if (!keepsLyricsOnMinimize()) return;
     syncAwake();
     if (sg_open && !sg_rest && !sg_alone) {
@@ -1130,6 +1199,7 @@ static void headerUnitLaidOut(UIViewController *unit) {
 
 @implementation SGRPlayerLyricsWatcher {
     NSString *_track;
+    BOOL _voice;       // the DJ spoke in its place
     BOOL _graceOver;   // the track playing has had its kLyricsGrace
 }
 
@@ -1148,12 +1218,22 @@ static void headerUnitLaidOut(UIViewController *unit) {
     SGRPlayerLyricsChanged();
 }
 
-// Lines kept for the track playing, or the look for them over with none. The glyph is told only when they
-// are here, since SGRPlayerLyricsChanged sets the animated artwork's blur each time.
+// The button and the page, for a look that began or ended. Not SGRPlayerLyricsChanged, which sets the animated
+// artwork's blur each time.
+- (void)tellOfLook {
+    SGRPlayerLyricsButtonFollow(SGRPlayerLyricsGlyph());
+    SGRPlayerSkinUpdate();
+    tellLooking();
+}
+
+// Lines kept for the track playing, or the look for them over with none.
 - (void)linesKept:(NSNotification *)note {
     if (![note.object isEqual:SGKaraokePlayingTrack()]) return;
-    if (SGRPlayerLyricsAvailable()) SGRPlayerLyricsChanged();
-    else {
+    [self tellOfLook];
+    if (SGRPlayerLyricsAvailable()) {
+        SGRPlayerLyricsChanged();
+        bringBack();
+    } else {
         [self closeIfNone];
         SGRPlayerLandscapeLyricsChanged();
     }
@@ -1161,7 +1241,9 @@ static void headerUnitLaidOut(UIViewController *unit) {
 
 // The lines go once the grace is over and nothing is looking for the track's own any more.
 - (void)closeIfNone {
-    if (!_graceOver || !sg_open || SGRPlayerLyricsAvailable() || SGKaraokeLooking(SGKaraokePlayingTrack())) return;
+    if (!_graceOver || !(sg_open || sg_returns) || SGPlayerVoice() || SGRPlayerLyricsAvailable() || lookedFor(SGKaraokePlayingTrack())) return;
+    sg_returns = NO;
+    if (!sg_open) return;
     SGLog(@"redesign player: no lyrics for the track that came on, the cover is back");
     setOpen(NO, sg_playerVisible && sg_host.window != nil);
 }
@@ -1177,18 +1259,26 @@ static void headerUnitLaidOut(UIViewController *unit) {
         restartRest();
     }
     NSString *track = SGURIString(state.track.URI);
-    if (!track || [track isEqualToString:_track]) return;
+    if (!track || ([track isEqualToString:_track] && SGPlayerVoice() == _voice)) return;
     _track = track;
-    if ([track hasPrefix:@"spotify:media:"]) {
+    _voice = SGPlayerVoice();
+    if (_voice || [track hasPrefix:@"spotify:media:"]) {
         // A DJ narration has no lyrics. Its visualization uses the same
         // collection view the lyrics overlay hid for the previous song.
         _graceOver = YES;
+        BOOL returns = _voice && (sg_open || sg_returns);
         if (sg_open) setOpen(NO, NO);
         else SGRPlayerLyricsChanged();
+        sg_returns = returns;
         return;
     }
     _graceOver = NO;
     SGRPlayerLyricsChanged();
+    bringBack();
+    // The look for this track's lines begins a turn or two after the player reports it.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        dispatch_async(dispatch_get_main_queue(), ^{ [self tellOfLook]; });
+    });
     // The lines already up wait out a grace for the new track's before they go, a track after it its own.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kLyricsGrace * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (![self->_track isEqualToString:track]) return;
@@ -1209,6 +1299,7 @@ static void headerUnitLaidOut(UIViewController *unit) {
     if (![_track isEqualToString:track]) return;
     _graceOver = YES;
     [self closeIfNone];
+    [self tellOfLook];
     SGRPlayerLandscapeLyricsChanged();
 }
 

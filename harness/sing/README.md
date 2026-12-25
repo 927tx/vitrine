@@ -102,7 +102,8 @@ and no model: what a user of Spatial voice finds once the stage has taken it ove
 nothing on the stage changes the song (settings.m). Then the Stage page's drawing and the head with the engine running
 on a stand-in for the voice model (page.m): the page open keeps the parts told apart; a pause, a closed page and a
 locked phone stop the lights' timer and the drawing's listener; and Head tracking alone runs the model only while a
-head is heard. It takes about half a minute.
+head is heard. Both check when the player's ⋯ menu has Karaoke: with a voice model, for a song, not for an episode or an
+ad. It takes about half a minute.
 
 The voice is macOS's own speech, `say -o speech.aiff "..."` (any file ExtAudioFile reads will do), repeated a
 second apart over 30 seconds.
@@ -118,6 +119,7 @@ second apart over 30 seconds.
     ./build.sh && build/sing memory <model> <another> ...                   (what changing the model leaves in memory)
     ./build.sh && build/sing stems <separator-stems.mlmodelc> <song> <out dir> [ane|cpu]   (a song split into vocals.wav, drums.wav and bass.wav)
     ./build.sh && build/sing both <separator-ane.mlmodelc> <separator-stems.mlmodelc> <folder of stems> [ane|cpu]   (Combined scored beside Instruments)
+    ./build.sh && build/sing page <the same>   (Instruments in as the Karaoke page opens)
 
 `uv run harness/sing/export_stems.py <out dir>` downloads the checkpoint and writes the `separator-stems.mlmodelc` that
 `stems` takes. It also plays the song through the engine and compares the loudness the Stage page's lights read, a tenth of
@@ -298,6 +300,26 @@ in dB:
 | Instruments | 15.58 | 10.94 | 8.27 | 9.29 |
 | Combined | 17.09 | 11.06 | 8.38 | 9.42 |
 
+Instruments runs only while something needs the drums and the bass apart: a level off 100%, something on the stage, or a page with
+their controls on screen. Otherwise the voice model runs alone and the sound is the same, sample for sample. `switch`,
+`switch48` and `switchslow` check that, and that Instruments coming in and going leaves nothing dry and no jump. What is held ahead is
+separated again from about half a second and one and a half model times after what plays, crossfaded, so a slider does not wait
+for the seconds held. `parts` checks the loader, `store-parts` and `kept-parts` the two files of a song, and `songs.m` when Sing.x wants what.
+
+`build/sing page` opens the page on a real song, with both real models. On an M5 Pro with other work running (2026-12-25), the models'
+files read before:
+
+| | Instruments in | a slider heard | a window alone | footprint with it | and without |
+|---|---|---|---|---|---|
+| Neural Engine | 0.2 s | 1.2 s after the page opens | 142 ms | 0.31 GB | 0.20 GB |
+| CPU | 0.2 s | 1.6 to 1.7 s | 407 to 494 ms | 0.12 GB | 0.11 GB |
+
+The song at 100% with the page opened partway is 31 dB alike to the one without, as the windows begin elsewhere from there on, which a
+seek does too; on the same windows the vocals are the same to the bit.
+
+A first load of Instruments that took 1.1 s, on a Mac with much else to do, made it 2.2 s on the Neural Engine. Where a window takes so long
+that separating again would not end before what is held plays, what is held plays as it is and the slider waits for its end.
+
 Its speed and heat on an iPhone are not measured. With Combined the log has a line at most once a minute, `sing: Combined
 over`, with the median and slowest time of each model, the memory and the thermal state.
 
@@ -338,7 +360,7 @@ connection. 2026-12-22:
 
 ## What is kept of a song (`SGSingCache.m`, `SGSingMasks.m`)
 
-A song sung before plays from what the model found in it, without the model. The checks `store`, `kept`, `kept-seek`,
+A song sung before plays from what the model found in it, without the model. The checks `store`, `store-parts`, `kept`, `kept-parts`, `kept-seek`, `kept-break`,
 `kept-next`, `kept-48`, `kept-quiet` and `kept-races` need no model; `settings.sh` runs `songs.m`, which checks when Sing.x wants one.
 
     build/sing store
@@ -393,6 +415,9 @@ as in the song.
   makes it rest through the other singer's long parts. Rest in long breaks makes it rest where nobody sings. A rest
   begins 2 s into such a stretch and ends 1 s before it does, so that no word is missed. There is none in the first and
   last 12 s of a song, where Spotify may be fading into another song.
+- What the model rested through is not kept, so a song kept but for its rests needs no model either: it rests there again.
+  A replay's windows begin elsewhere, so what is not kept rests too from half a second before a rest until what is kept goes on. Showing the Karaoke
+  page, where the settings are, loads the model at once, as does the stage switched on.
 
 `parts/run.sh` checks these rules on the Mac, on made-up lines and on `harness/lyrics/fixtures/duet.ttml`. It prints a
 line per check, then `all passed`, and needs no model. From the repo's root:

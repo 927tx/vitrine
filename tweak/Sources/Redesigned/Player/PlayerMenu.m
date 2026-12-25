@@ -4,6 +4,7 @@
 //
 //     Speed, Pitch & Reverb   opens the sliders in a popover from the ⋯ (SGPlayerShowSpeedPitchPanel): speed,
 //                             pitch, reverb and Pitch follows speed, as on Spotify's sheet (issue #14)
+//     Karaoke                 on and off (issue #601), shown only while it can run on what plays (SGSingMenuOffered)
 //     Sleep Timer             the mod's sleep timer submenu (5m–1h, End of Chapter on episodes with chapters,
 //                             End of Episode/Track, End of Show/Album or Playlist)
 //     Customize Player        the player's look in a sheet under the cover (PlayerCustomize.m)
@@ -29,6 +30,7 @@
 #import "Shared/LyricsPiP/LyricsPiP.h"
 #import "Shared/LyricsSources/LyricsSources.h"
 #import "Shared/Pixie/PixieDownloads.h"
+#import "Shared/Sing/Sing.h"
 #import "Shared/SponsorBlock/SGSponsorBlockEditor.h"
 #import "Settings/SGPageStyle.h"
 #import "Player.h"
@@ -85,7 +87,8 @@ static NSString *timingText(NSArray<SGKaraokeLine *> *lines) {
     }
 }
 
-// A row of the panel: a source to pick (nil key: Automatic), or one still asked, or the note that none has lines,
+// A row of the panel: a source to pick (nil key: Automatic), or one still asked, or a note: a source that could not say,
+// or that none has lines,
 // and last the row that fetches the track's lyrics again.
 @interface SGRSourceRow : NSObject
 @property (nonatomic, copy) NSString *key, *title, *subtitle;
@@ -98,6 +101,7 @@ static NSString *timingText(NSArray<SGKaraokeLine *> *lines) {
 static NSArray<SGRSourceRow *> *sourceRows(NSString *track) {
     NSArray<NSString *> *asking = nil;
     NSDictionary<NSString *, SGLyricsResult *> *offers = SGLyricsOffersSoFar(track, &asking);
+    NSDictionary<NSString *, NSString *> *unanswered = SGLyricsOffersUnanswered(track);
     NSString *current = SGLyricsChosenSource(track);
     SGRSourceRow *automatic = [SGRSourceRow new];
     automatic.title = @"Automatic";
@@ -107,13 +111,14 @@ static NSArray<SGRSourceRow *> *sourceRows(NSString *track) {
     for (NSString *key in SGLyricsOrder()) {
         SGLyricsResult *offer = offers[key];
         BOOL out = [asking containsObject:key];
-        if (!offer && !out) continue;
+        if (!offer && !out && !unanswered[key]) continue;
         SGRSourceRow *row = [SGRSourceRow new];
         row.key = key;
         row.title = SGLyricsProviderFor(key).name;
-        row.subtitle = offer ? timingText(offer.karaokeLines) : @"Asking…";
-        row.asking = !offer;
-        row.picked = offer && [key isEqualToString:current];
+        row.subtitle = !offer ? out ? @"Asking…" : unanswered[key] : SGLyricsIsAnotherSong(track, offer) ? offer.explicitVersion ? SGL(@"Explicit version's words") : SGL(@"Another song's words") : timingText(offer.karaokeLines);
+        row.asking = out;
+        row.note = !offer && !out;
+        row.picked = !out && [key isEqualToString:current];
         [rows addObject:row];
     }
     if (rows.count == 1) {
@@ -242,7 +247,8 @@ static const CGFloat kSourcePanelWidth = 300, kSourcePanelMaxHeight = 440;
 }
 
 // Automatic, checked while nothing is picked and naming what the order chose, then the sources in the order:
-// those with lines for the track, the one picked checked, and those still asked with a spinner.
+// those with lines for the track, the one picked checked, those still asked with a spinner, and those that could not say
+// with the reason. A source without the song has no row.
 - (void)rebuild {
     if (_track.length) {
         _rows = sourceRows(_track);
@@ -620,8 +626,20 @@ static UIAction *lyricsSwitchItem(void) {
     return item;
 }
 
+static UIAction *karaokeItem(void) {
+    if (!SGSingMenuOffered()) return nil;
+    BOOL on = SGSingOn();
+    UIAction *item = [UIAction actionWithTitle:SGL(@"Karaoke") image:symbol(on ? @"mic.fill" : @"mic") identifier:nil
+                                       handler:^(__unused UIAction *action) { SGSetSingOn(!on); }];
+    // On, but the song plays as it is (too slow, too hot, stopped): the settings page's words say why.
+    item.subtitle = !on ? SGL(@"Off") : SGSingCurrentState() >= SGSingStateBehind ? SGSingStatusText() : SGL(@"On");
+    return item;
+}
+
 static NSArray<UIMenuElement *> *playerItems(UIView *more) {
     NSMutableArray<UIMenuElement *> *items = [NSMutableArray arrayWithObject:soundMenu(more)];
+    UIAction *karaoke = karaokeItem();
+    if (karaoke) [items addObject:karaoke];
     [items addObject:sleepTimerMenu()];
     [items addObject:SGRPlayerCustomizeItem(more)];
     UIAction *line = lyricsSwitchItem();

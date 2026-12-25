@@ -183,6 +183,8 @@ static CGFloat height(float rms) {
     _artist = [SGMarqueeLabel new];
     _artist.font = SGPageFont(15, NO);
     _artist.textColor = SGGrey();
+    _title.partner = _artist;
+    _artist.partner = _title;
     _state = [UILabel new];
     _state.font = SGTitleFont();
     // The song element reads them out.
@@ -434,7 +436,7 @@ static CGFloat height(float rms) {
 #pragma mark - what it does
 
 - (void)playTapped {
-    id<SPTPlayer> player = SGKaraokePlayer();
+    id<SPTPlayer> player = SGPlayer();
     SPTPlayerState *state = SGPlayerState();
     if (!player || !state) return;
     if (state.isPaused) [player resume:nil];

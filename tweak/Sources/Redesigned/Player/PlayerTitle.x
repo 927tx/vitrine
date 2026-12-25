@@ -13,6 +13,7 @@
 #import <objc/runtime.h>
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
+#import "Shared/Player/PlayerEvents.h"
 #import "Redesigned/Theme/AppLook.h"
 #import "Player.h"
 
@@ -26,6 +27,7 @@ static const CGFloat kBadgeShare = 0.65, kBadgeGap = 6;   // its size, as a shar
 static char kBadgeKey, kLeadingKey, kScrollKey, kRoomKey;
 
 static NSHashTable<UIView *> *sg_artists;   // the artist's marquees: the AI DJ's player has its own
+static NSHashTable<SGMarqueeLabel *> *sg_scrolling;   // the lines drawn over them, of every such player
 
 UIFont *SGRPlayerTitleFont(UIContentSizeCategory largest) {
     return SGRLookFont(SGRFont(UIFontTextStyleTitle3, UIFontWeightSemibold, largest));
@@ -95,6 +97,14 @@ static void scrollAsOurs(UIView *marquee, UILabel *label) {
         ours.isAccessibilityElement = NO;
         objc_setAssociatedObject(marquee, &kScrollKey, ours, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [marquee addSubview:ours];
+        ours.held = SGPlayerState().isPaused;
+        [sg_scrolling addObject:ours];
+        for (UIView *beside in marquee.superview.subviews) {
+            SGMarqueeLabel *other = beside == marquee ? nil : objc_getAssociatedObject(beside, &kScrollKey);
+            if (!other) continue;
+            ours.partner = other;
+            other.partner = ours;
+        }
     }
     CGRect frame = marquee.bounds;
     NSNumber *room = objc_getAssociatedObject(marquee.superview, &kRoomKey);
@@ -268,6 +278,24 @@ void SGRPlayerTitleRoom(UIView *title, CGFloat width) {
     }
 }
 
+// A line that scrolls keeps the screen drawing, so long ones stand still while the song does.
+@interface SGRPlayerTitleWatcher : NSObject <SGPlayerStateObserver>
+@end
+@implementation SGRPlayerTitleWatcher {
+    NSString *_uri;
+}
+- (void)playerStateDidChange:(SPTPlayerState *)state {
+    // The next song's lines may read the same.
+    NSString *uri = SGURIString(state.track.URI) ?: _uri;
+    BOOL same = uri == _uri || [uri isEqualToString:_uri];
+    _uri = uri;
+    for (SGMarqueeLabel *line in sg_scrolling) {
+        line.held = state.isPaused;
+        if (!same) [line scrollAgain];
+    }
+}
+@end
+
 %hook _TtCE14Encore_TextKitO16EncoreFoundation6Encore12MarqueeLabel
 - (CGSize)intrinsicContentSize {
     CGSize size = %orig;
@@ -301,6 +329,23 @@ void SGRPlayerTitleRoom(UIView *title, CGFloat width) {
     if (!SGRedesignedUI()) return;
     %init;
     sg_artists = [NSHashTable weakObjectsHashTable];
+    sg_scrolling = [NSHashTable weakObjectsHashTable];
+    static SGRPlayerTitleWatcher *watcher;
+    watcher = [SGRPlayerTitleWatcher new];
+    SGAddPlayerStateObserver(watcher);
+    // A swipe down that is let go is announced as a close and then an open: the player was open all along. In a wide window
+    // only the end is announced.
+    static BOOL wasOpen;
+    void (^opens)(void) = ^{
+        if (!wasOpen && SGPlayerIsOpen()) for (SGMarqueeLabel *line in sg_scrolling) [line scrollAgain];
+    };
+    SGRObservePlayerTransition(watcher, ^(id owner) {
+        opens();
+        wasOpen |= SGPlayerIsOpen();
+    }, ^(id owner) {
+        opens();
+        wasOpen = SGPlayerIsOpen();
+    });
     // A new cover's color, which comes after the song's name.
     [NSNotificationCenter.defaultCenter addObserverForName:SGRFieldColorChangedNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
         if (note.object != SGRPlayerField()) return;

@@ -3,6 +3,7 @@
 #import "Core/SGCore.h"
 #import "Core/SGLanguage.h"
 #import "SGRHeaderInfo.h"
+#import "SGRAccent.h"
 #import "SGRActionRow.h"
 #import "SGRRestyle.h"
 #import "SGRTokens.h"
@@ -584,7 +585,7 @@ UIImageView *SGRCreatorPicture(UIView *root) {
 - (void)showShuffle:(UIView *)shuffle play:(UIView *)play add:(UIView *)add
            download:(UIControl *)download playColor:(UIColor *)playColor {
     // Spotify's own is off where the account cannot download. By itself it is shown all the same, as Spotify shows it.
-    [self sgr_showShuffle:shuffle play:play trailing:add trailingFallback:[UIImage systemImageNamed:@"plus"]
+    [self sgr_showShuffle:shuffle play:play trailing:add trailingFallback:[UIImage systemImageNamed:SGRSaveSymbol(NO)]
                  download:download.enabled || !add ? download : nil playColor:playColor];
 }
 
@@ -680,7 +681,7 @@ UIImageView *SGRCreatorPicture(UIView *root) {
     NSMutableArray<UIView *> *row = [NSMutableArray array];
     for (UIView *button in @[_shuffle, _play, _trailing, _download]) {
         // Centered, the button on either side of Play keeps its place while it is away, so Play stays in the middle.
-        BOOL kept = !_leading && (button == _shuffle || (button == _trailing && _download.hidden));
+        BOOL kept = !_leading && !_unshuffled && (button == _shuffle || (button == _trailing && _download.hidden));
         if (button == _play || kept || !button.hidden) [row addObject:button];
     }
     CGFloat others = (row.count - 1) * step, room = MAX(0, width - 2 * [self sgr_sideIn:width] - others);
@@ -709,6 +710,12 @@ UIImageView *SGRCreatorPicture(UIView *root) {
     _leading = leading;
     _title.textAlignment = _length.textAlignment = _about.textAlignment = leading ? NSTextAlignmentNatural : NSTextAlignmentCenter;
     _measuredWidth = -1;
+    [self setNeedsLayout];
+}
+
+- (void)setUnshuffled:(BOOL)unshuffled {
+    if (_unshuffled == unshuffled) return;
+    _unshuffled = unshuffled;
     [self setNeedsLayout];
 }
 

@@ -53,7 +53,9 @@ UIImage *SGNowPlayingCover(NSString *title, NSString **mark) { return nil; }   /
 @public
     SPTPlayerTrack *_track;
     CFAbsoluteTime _since;
+    NSArray *_future;
 }
+- (NSArray *)future { return _future; }
 - (SPTPlayerTrack *)track { return _track; }
 - (BOOL)isPaused { return NO; }
 - (double)position { return CFAbsoluteTimeGetCurrent() - _since; }
@@ -74,6 +76,7 @@ void SGAddPlayerStateObserver(id<SGPlayerStateObserver> observer) {
     if (!sg_observers) sg_observers = [NSMutableArray array];
     [sg_observers addObject:observer];
 }
+id SGPlayer(void) { return nil; }
 SPTPlayerState *SGPlayerState(void) { return sg_state; }
 NSString *SGURIString(id uri) { return uri; }
 
@@ -162,6 +165,8 @@ NSString *SGLocalFileLyricsKey(NSString *uri) { return nil; }
 SGLyricsResult *SGImportedLRCFor(NSString *track, NSString *title, NSString *artist) { return nil; }
 SGLyricsProvider *SGLyricsProviderFor(NSString *key) { return nil; }
 void SGLyricsPrefetch(NSString *track) {}
+static NSMutableArray<NSString *> *sg_ahead;   // the songs up next that were asked for
+void SGLyricsPrefetchNext(NSString *track) { [sg_ahead addObject:track]; }
 static NSMutableArray<NSString *> *sg_playing;   // the names the sources were told the track plays under
 void SGLyricsPlaying(NSString *trackID, SPTPlayerTrack *track) {
     if (!sg_playing) sg_playing = [NSMutableArray array];
@@ -173,7 +178,9 @@ static BOOL sg_noneLetGo;
 id SGLyricsKeptAnswer(NSString *track) { return !sg_noneLetGo && [track hasPrefix:@"surely none"] ? NSNull.null : nil; }
 void SGLyricsRestoreKept(NSString *track, id kept) {}
 void SGLyricsCacheDropNone(NSString *track) {}
-BOOL SGLyricsFetching(NSString *track) { return NO; }
+void SGLyricsNoteSpotifyLines(NSString *track, NSArray<SGKaraokeLine *> *lines, void (^then)(void)) { if (then) then(); }
+static BOOL sg_fetching;   // the sources are still out
+BOOL SGLyricsFetching(NSString *track) { return sg_fetching; }
 void SGLyricsSetCredit(NSString *track, NSString *credit) {}
 void SGLyricsNotesEmptied(void) {}
 BOOL SGLyricsReplyFailed(NSURLResponse *response, NSError *error) { return error != nil; }
@@ -255,6 +262,41 @@ static BOOL shown(void) {
 static void playOn(NSString *output) {
     sg_output = output;
     [NSNotificationCenter.defaultCenter postNotificationName:SGAutoEqOutputsChangedNotification object:nil];
+}
+
+static BOOL sg_lowPower;
+
+// The song up next is asked for 3 s into the one playing and once that one's own search is over. Not for a song skipped before
+// that, and not on Low Power Mode.
+static void checkNext(void) {
+    Method power = class_getInstanceMethod(object_getClass(NSProcessInfo.processInfo), @selector(isLowPowerModeEnabled));
+    method_setImplementation(power, imp_implementationWithBlock(^BOOL(id info) { return sg_lowPower; }));
+    sg_ahead = [NSMutableArray array];
+    void (^playBefore)(NSString *, NSString *) = ^(NSString *title, NSString *next) {
+        SPTPlayerTrack *follows = [SPTPlayerTrack new];
+        follows->_title = next;
+        play(title);
+        sg_state->_future = @[follows];
+    };
+    playBefore(@"n1", @"n2");
+    pass(1);
+    playBefore(@"n2", @"n3");
+    pass(2.5);
+    check(!sg_ahead.count, @"the song up next is not asked for at once, nor after a skip");
+    pass(1);
+    check([sg_ahead isEqualToArray:@[@"n3"]], @"it is after 3 s of the song playing, once");
+    [sg_ahead removeAllObjects];
+    sg_lowPower = YES;
+    playBefore(@"n4", @"n5");
+    pass(3.3);
+    check(!sg_ahead.count, @"not on Low Power Mode");
+    sg_lowPower = NO;
+    sg_fetching = YES;
+    playBefore(@"n6", @"n7");
+    sg_asked = 0;
+    pass(3.3);
+    check(sg_asked >= 1 && [sg_ahead isEqualToArray:@[@"n7"]], @"with the sources still out it joins their search and follows it");
+    sg_fetching = NO;
 }
 
 // The headphones have a delay of their own, a second, and the speaker the general 100 ms.
@@ -399,6 +441,33 @@ static void checkVideo(void) {
     sg_spotifyHasNone = NO;
 }
 
+// "In place of original" on: the artwork's lines are in Latin letters, the one showing at once.
+static void checkLatin(void) {
+    static NSString *line, *next;
+    Class shownLine = NSClassFromString(@"SGLockLine");
+    for (NSString *name in @[@"setLine:", @"setNext:"]) {
+        Method method = class_getInstanceMethod(shownLine, NSSelectorFromString(name));
+        void (*original)(id, SEL, NSString *) = (void *)method_getImplementation(method);
+        BOOL first = [name isEqualToString:@"setLine:"];
+        method_setImplementation(method, imp_implementationWithBlock(^(id self, NSString *text) {
+            if (first) line = text;
+            else next = text;
+            original(self, NSSelectorFromString(name), text);
+        }));
+    }
+    BOOL (^latin)(NSString *) = ^BOOL(NSString *text) { return text.length && [text canBeConvertedToEncoding:NSISOLatin1StringEncoding]; };
+    play(@"kana");
+    sg_answer = SGKaraokeEstimatedLines(@[@0, @60000, @120000], @[@"よるの ふね", @"うみの そら", @"まちの ひ"]);
+    until(^{ return (BOOL)(line != nil); });
+    check(line && !latin(line) && !latin(next), @"a Japanese song's artwork has its own script");
+    line = next = nil;
+    [NSUserDefaults.standardUserDefaults setBool:YES forKey:SGKeyLyricsRomanised];
+    [NSUserDefaults.standardUserDefaults setBool:YES forKey:SGKeyLyricsRomanisedReplace];
+    until(^{ return latin(line); });
+    check(latin(line) && latin(next), @"and Latin letters at once with In place of original on");
+    for (NSString *key in @[SGKeyLyricsRomanised, SGKeyLyricsRomanisedReplace]) [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
+}
+
 int main(void) {
     @autoreleasepool {
         printf("%s\n", getenv("READER"));
@@ -461,6 +530,8 @@ int main(void) {
         if (!again) checkVideo();
         checkAskAll();
         checkOutputs();
+        if (!again) checkNext();
+        if (reader(@"artwork")) checkLatin();
     }
     printf(failures ? "  FAILED: %d\n" : "  all passed\n", failures);
     return failures ? 1 : 0;

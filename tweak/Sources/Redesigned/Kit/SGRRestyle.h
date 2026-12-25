@@ -91,8 +91,7 @@ UIView *SGRChildNamed(UIView *host, NSString *name);
 // The navigation controller `view` is shown in, by its responders; nil outside one.
 UINavigationController *SGRNavigationOf(UIView *view);
 
-// A Swift class by module and name, under the mangled spelling or the dotted one the trees print; nil when the
-// app has neither.
+// A Swift class by module and name; nil when the app does not have it.
 Class SGRSwiftClass(NSString *module, NSString *name);
 
 // A class of `module` whose mangled name carries a private discriminator (P33_...), found by the ending the trees
@@ -129,8 +128,8 @@ SGRShadowPlate *SGRShadowPlateIn(UIView *host, const void *key);
 // cell's own layout pass, and is cheap enough to.
 //
 // Only what is nearly as wide as the cell: a badge's black disc, a card's gray and an image's placeholder
-// are their own. A cell nested inside the cell and narrower than that (a card in a carousel) is not walked
-// into: its own row decides for it.
+// are their own. Nothing narrower than that is walked into, as what it holds is no wider: a card in a carousel, or
+// a row's text and buttons.
 void SGRClearCellPaint(UIView *cell);
 
 // Holds what a list cell shows at `frame`, whatever height the cell has, until SGRReleaseContent fills the cell with it

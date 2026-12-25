@@ -29,6 +29,7 @@ static const NSUInteger kAskedTracks = 10, kChosenTracks = 200, kAutomaticTracks
 // none, and is asked again the next time the menu opens, as is one switched on since.
 @property (nonatomic, strong) NSMutableDictionary<NSString *, id> *answers;
 @property (nonatomic, strong) NSMutableSet<NSString *> *asking;
+@property (nonatomic, strong) NSMutableSet<NSString *> *unanswered;   // could not say when last asked
 @property (nonatomic, strong) NSMutableArray<void (^)(void)> *waiting;
 @end
 
@@ -96,17 +97,22 @@ static void askMissing(SGLyricsOfferAsk *ask) {
     for (NSString *key in keys) {
         SGLyricsProvider *provider = SGLyricsProviderFor(key);
         SGLyricsQuery *query = queries[key];
-        NSUInteger failures = SGLyricsFailures(key);
+        NSUInteger failures = SGLyricsFailures(key), refusals = SGLyricsRefusals(key);
         provider.ask(query, ^(SGLyricsResult *result) {
             if (result.karaokeLines.count && !result.provider) result.provider = provider.name;
-            // As in the walk: nothing, while a request failed, may be a busy server rather than no lyrics.
-            BOOL failed = !result.karaokeLines.count && SGLyricsFailures(key) != failures;
+            // Nothing, while a request failed or was refused, is not "no lyrics".
+            BOOL failed = !result.karaokeLines.count && (SGLyricsFailures(key) != failures || SGLyricsRefusals(key) != refusals);
             SGLog(@"lyrics: %@ offers %lu lines for %@%@", key, (unsigned long)result.karaokeLines.count, trackID,
-                  failed ? @", a request failed on the way; not kept" : @"");
-            if (!failed) ask.answers[key] = result.karaokeLines.count ? result : NSNull.null;
+                  failed ? @", a request failed or was refused; not kept" : @"");
+            if (failed) [ask.unanswered addObject:key];
+            else {
+                [ask.unanswered removeObject:key];
+                ask.answers[key] = result.karaokeLines.count ? result : NSNull.null;
+            }
             [ask.asking removeObject:key];
             dispatch_async(dispatch_get_main_queue(), ^{
-                [NSNotificationCenter.defaultCenter postNotificationName:SGLyricsOffersDidChangeNotification object:trackID];
+                // The list tells an answer with another song's words.
+                SGLyricsPrepareWords(trackID, result, ^{ [NSNotificationCenter.defaultCenter postNotificationName:SGLyricsOffersDidChangeNotification object:trackID]; });
             });
             if (ask.asking.count) return;
             NSArray *waiting = [ask.waiting copy];
@@ -128,6 +134,7 @@ static SGLyricsOfferAsk *askFor(NSString *trackID) {
         ask.trackID = trackID;
         ask.answers = [NSMutableDictionary dictionary];
         ask.asking = [NSMutableSet set];
+        ask.unanswered = [NSMutableSet set];
         ask.waiting = [NSMutableArray array];
     }
     askMissing(ask);
@@ -142,6 +149,15 @@ NSDictionary<NSString *, SGLyricsResult *> *SGLyricsOffersSoFar(NSString *trackI
     SGLyricsOfferAsk *ask = trackID ? sg_asks[trackID] : nil;
     if (asking) *asking = ask.asking.allObjects ?: @[];
     return ask ? offersIn(ask) : @{};
+}
+
+NSDictionary<NSString *, NSString *> *SGLyricsOffersUnanswered(NSString *trackID) {
+    NSMutableDictionary<NSString *, NSString *> *reasons = [NSMutableDictionary dictionary];
+    for (NSString *key in trackID ? sg_asks[trackID].unanswered : nil) {
+        NSString *status = [key isEqualToString:SGSpicyLyricsKey] ? SGSpicyLyricsStatus() : nil;
+        reasons[key] = status ? SGL(status) : SGL(@"Not answering right now");
+    }
+    return reasons;
 }
 
 void SGLyricsOffers(NSString *trackID, NSTimeInterval wait, void (^done)(NSDictionary<NSString *, SGLyricsResult *> *offers)) {
@@ -233,6 +249,7 @@ void SGLyricsChooseAutomatic(NSString *trackID) {
     SGLyricsShow(trackID, automatic.credit, automatic.lines);
     if (![automatic.kept isKindOfClass:SGLyricsResult.class]) return;
     SGLyricsFillWords(trackID, automatic.kept, SGLyricsQueryFor(trackID), nil);
+    SGLyricsNoteSpotifyLines(trackID, nil, nil);   // Spotify's words may have come in while the pick stood
 }
 
 void SGLyricsForgetChoices(void) {

@@ -14,6 +14,7 @@
 #import "Shared/LyricsSources/LyricsSources.h"
 #import "Shared/Sing/Sing.h"
 #import "Shared/Player/PlayerState.h"
+#import "Shared/Player/PlayerVoice.h"
 #import "Headers/SPTPlayer.h"
 #import <mach-o/dyld.h>
 #import <objc/runtime.h>
@@ -299,12 +300,18 @@ static void askAgainLater(NSString *trackID, NSTimeInterval most) {
 }
 
 // Whether a loaded image has this file name; EeveeSpotify's Reincarnated fork also loads EeveeSwiftProtobuf.
-static BOOL imageLoaded(NSString *wanted) {
+static BOOL imageLoaded(const char *wanted) {
     for (uint32_t i = 0; i < _dyld_image_count(); i++) {
         const char *image = _dyld_get_image_name(i);
-        if (image && [@(image).lastPathComponent caseInsensitiveCompare:wanted] == NSOrderedSame) return YES;
+        const char *name = image ? strrchr(image, '/') : NULL;
+        if (name && strcasecmp(name + 1, wanted) == 0) return YES;
     }
     return NO;
+}
+
+// A jailbreak keeps its tweaks in /usr/lib/TweakInject.
+static BOOL fromApple(const char *image) {
+    return strstr(image, "/System/Library/") || (strstr(image, "/usr/lib/") && !strstr(image, "/TweakInject/"));
 }
 
 // Only loaded code counts, never a file's name: an IPA can keep EeveeSpotify's icons
@@ -318,7 +325,16 @@ BOOL SGEeveeSpotifyInjected(void) {
     uint32_t images = _dyld_image_count();
     if (found || images == looked) return found;
     looked = images;
-    if (imageLoaded(@"EeveeSpotify.dylib") || objc_getClass("_TtC12EeveeSpotify27EeveeSettingsViewController")) {
+    // Apple's libraries go on loading all through a launch, and asking for a class that is not there takes 2 to 3 ms.
+    static uint32_t lookedOthers;
+    uint32_t others = 0;
+    for (uint32_t i = 0; i < images; i++) {
+        const char *image = _dyld_get_image_name(i);
+        if (image && !fromApple(image)) others++;
+    }
+    if (others == lookedOthers) return NO;
+    lookedOthers = others;
+    if (imageLoaded("EeveeSpotify.dylib") || objc_getClass("_TtC12EeveeSpotify27EeveeSettingsViewController")) {
         found = YES;
         SGLog(@"lyrics: EeveeSpotify is injected");
     }
@@ -336,7 +352,7 @@ static BOOL eeveeLyricsOn(void) {
         id source = [defaults objectForKey:@"lyricsSource"];      // 4 is "Do not replace lyrics"
         id patch = [defaults objectForKey:@"patchType"];          // Reincarnated: 0 not set, 1 off, 2 on
         BOOL sourceOff = [source isKindOfClass:NSNumber.class] && [source integerValue] == 4;
-        BOOL unpatched = imageLoaded(@"EeveeSwiftProtobuf") && [patch isKindOfClass:NSNumber.class]
+        BOOL unpatched = imageLoaded("EeveeSwiftProtobuf") && [patch isKindOfClass:NSNumber.class]
                       && ([patch integerValue] == 0 || [patch integerValue] == 1);
         on = !(getenv("EEVEE_DISABLE_ALL") || sourceOff || unpatched);
         SGLog(@"lyrics: EeveeSpotify's lyrics are %@ (lyricsSource %@, patchType %@)", on ? @"on" : @"off", source, patch);
@@ -379,6 +395,7 @@ static BOOL requestFromSpotify(NSString *trackID) {
         BOOL lost = SGLyricsReplyFailed(response, error) || status == 401 || status == 403;
         dispatch_async(dispatch_get_main_queue(), ^{
             [sg_looking removeObject:trackID];
+            if (sg_ownSources) SGLyricsNoteSpotifyLines(trackID, lines, nil);
             // The sources' answer is kept when all of them could say, "none" as well. Without it nothing is certain, and
             // left asked for the track would show no lyrics until Spotify was restarted.
             BOOL unsure = sg_ownSources && !lines && !sg_lyrics[trackID] && !SGLyricsKeptAnswer(trackID);
@@ -570,12 +587,13 @@ static SPTPlayerState *playerState(void) {
     return [player respondsToSelector:@selector(state)] ? [(id<SPTPlayer>)player state] : nil;
 }
 
+// Neither names a song while the DJ speaks in its place (PlayerVoice.h).
 NSString *SGKaraokePlayingTrack(void) {
-    return idOf(playerState().track);
+    return SGPlayerVoice() ? nil : idOf(playerState().track);
 }
 
 NSString *SGKaraokeTrackIn(SPTPlayerState *state) {
-    return idOf(state.track);
+    return SGPlayerVoice() ? nil : idOf(state.track);
 }
 
 NSInteger SGKaraokePositionMs(void) {
@@ -641,7 +659,8 @@ NSInteger SGKaraokeDelayMs(void) {
 void SGKaraokeSeek(NSInteger ms) {
     // A song's own offset can be negative, and a first line's start plus it below 0.
     ms = MAX(0, ms);
-    id player = sg_player;
+    // Karaoke seeks too when nothing reads the lyrics, and then no player was caught here (the %ctor).
+    id player = sg_player ?: SGPlayer();
     if (![player respondsToSelector:@selector(seekTo:)]) {
         SGLog(@"seek: to %ld ms, but no player to seek", (long)ms);
         return;
@@ -696,11 +715,36 @@ void SGKaraokeRememberTrack(SPTPlayerTrack *track, NSString *trackID) {
     remember(track, trackID);
 }
 
+// The song up next is asked for once the one playing has played for this long and its own search is over, so skipping through
+// songs asks for none of their followers.
+static const NSTimeInterval kNextWait = 3;
+
+static void prefetchNext(NSString *playing) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        static NSUInteger newest;
+        NSUInteger number = ++newest;
+        void (^ask)(SGLyricsResult *) = ^(SGLyricsResult *result) {
+            if (number != newest || NSProcessInfo.processInfo.lowPowerModeEnabled) return;
+            SPTPlayerState *state = playerState();
+            SPTPlayerTrack *next = [idOf(state.track) isEqualToString:playing] ? upNextIn(state) : nil;
+            NSString *nextID = idOf(next);
+            if (!nextID || [nextID isEqualToString:playing]) return;
+            remember(next, nextID);
+            SGLyricsPrefetchNext(nextID);
+        };
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kNextWait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (number != newest) return;
+            if (SGLyricsFetching(playing)) SGLyricsFetch(playing, ask);
+            else ask(nil);
+        });
+    });
+}
+
 // With a source of the mod's on, the walk for a track starts the moment the player moves to it and,
-// for the track after it, while this one still plays: Spotify asks for a track's lyrics within a
+// for the track after it, while this one still plays (prefetchNext): Spotify asks for a track's lyrics within a
 // beat of starting it and gives its card list about a second to load, so an answer that is already
 // in is what puts the card there. The track is named here, so no walk waits for a name.
-static void prefetch(SPTPlayerTrack *track, NSString *trackID, SPTPlayerState *state) {
+static void prefetch(SPTPlayerTrack *track, NSString *trackID) {
     // Spotify never asks for a local file's lyrics, so they are asked for and kept here, a source of the
     // mod's on or not (SGKaraokeRequestLyrics). The state is read on any thread, and the kept lines are
     // the main queue's.
@@ -715,11 +759,7 @@ static void prefetch(SPTPlayerTrack *track, NSString *trackID, SPTPlayerState *s
         // offline lyrics: without them there are no saved lines to show, and nothing changes.
         if (SGPixieOfflineLyricsOn()) dispatch_async(dispatch_get_main_queue(), ^{ askForPlaying(); });
     }
-    SPTPlayerTrack *next = upNextIn(state);
-    NSString *nextID = idOf(next);
-    if (!nextID || [nextID isEqualToString:trackID]) return;
-    remember(next, nextID);
-    SGLyricsPrefetch(nextID);
+    prefetchNext(trackID);
 }
 
 // A music video is a track of its own, often one that no source has lyrics for. The song it was switched to from, or
@@ -771,7 +811,7 @@ static void seen(SPTPlayerState *state) {
     }
     remember(track, trackID);
     noteVideo(track, trackID);
-    if (!renamed) prefetch(track, trackID, state);
+    if (!renamed) prefetch(track, trackID);
     else if (sg_ownSources && !SGLocalFileIs(trackID)) SGLyricsPlaying(trackID, track);
 }
 

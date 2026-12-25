@@ -214,6 +214,7 @@ BOOL SGKaraokeUnspacedScript(NSString *text) {
 SGKaraokeLine *SGKaraokePieceLine(NSArray<SGKaraokePiece *> *pieces, NSInteger start, NSInteger end) {
     NSMutableArray<SGKaraokeWord *> *words = [NSMutableArray array];
     SGKaraokeWord *open = nil;   // the word the next piece runs on into
+    SGKaraokePiece *before = nil;   // the first piece of that word
     BOOL spaced = YES;           // a space has gone by, so the next word is not joined to the last
     for (SGKaraokePiece *piece in pieces) {
         if (piece.spaceBefore) {
@@ -224,6 +225,7 @@ SGKaraokeLine *SGKaraokePieceLine(NSArray<SGKaraokePiece *> *pieces, NSInteger s
         // running them together would light a line up whole instead of sweeping it.
         BOOL unspaced = SGKaraokeUnspacedScript(piece.text);
         if (piece.text.length && open && !unspaced) {
+            open.pieces = [open.pieces ?: @[before] arrayByAddingObject:piece];
             open.text = [open.text stringByAppendingString:piece.text];
             open.end = MAX(open.end, piece.end);
         } else if (piece.text.length) {
@@ -234,6 +236,7 @@ SGKaraokeLine *SGKaraokePieceLine(NSArray<SGKaraokePiece *> *pieces, NSInteger s
             word.joined = !spaced;
             [words addObject:word];
             open = unspaced ? nil : word;
+            before = piece;
             spaced = NO;
         }
         if (!piece.text.length || piece.spaceAfter) {
@@ -279,6 +282,177 @@ BOOL SGKaraokeWrapsBetweenPieces(NSString *text) {
         set = [building copy];
     });
     return [text rangeOfCharacterFromSet:set].location != NSNotFound;
+}
+
+#pragma mark - spaces a source left out
+
+// The text's letters and digits, folded, as two spellings of a line are compared, and where each is in the text.
+static NSString *lettersAt(NSString *text, NSMutableArray<NSValue *> *places) {
+    // Characters that are each a letter of their own and folded are only lowercased, if at all: ASCII, dashes, quotes and Chinese.
+    NSUInteger length = text.length, count = 0;
+    unichar some[256];
+    if (length <= sizeof(some) / sizeof(*some)) {
+        [text getCharacters:some range:NSMakeRange(0, length)];
+        NSUInteger i = 0;
+        for (; i < length; i++) {
+            unichar c = some[i];
+            BOOL plain = c < 0x80, han = c >= 0x4E00 && c <= 0x9FA5;
+            if (!plain && !han && !(c >= 0x2010 && c <= 0x2027)) break;
+            if (plain && c >= 'A' && c <= 'Z') c += 'a' - 'A';
+            else if (!han && !(plain && ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')))) continue;
+            if (places) [places addObject:[NSValue valueWithRange:NSMakeRange(i, 1)]];
+            some[count++] = c;
+        }
+        if (i == length) return [NSString stringWithCharacters:some length:count];
+        [places removeAllObjects];
+    }
+    NSMutableString *letters = [NSMutableString string];
+    NSCharacterSet *kept = NSCharacterSet.alphanumericCharacterSet;
+    [text enumerateSubstringsInRange:NSMakeRange(0, text.length) options:NSStringEnumerationByComposedCharacterSequences
+                          usingBlock:^(NSString *letter, NSRange range, NSRange around, BOOL *stop) {
+        if ([letter rangeOfCharacterFromSet:kept].location != 0) return;
+        NSString *folded = [letter stringByFoldingWithOptions:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch | NSWidthInsensitiveSearch locale:nil];
+        // One place a character of the letters, as a folded letter can be two.
+        for (NSUInteger i = 0; i < folded.length; i++) [places addObject:[NSValue valueWithRange:range]];
+        [letters appendString:folded];
+    }];
+    return letters;
+}
+
+// The characters between the letter before `at` and that letter.
+static NSString *between(NSString *text, NSArray<NSValue *> *places, NSUInteger at) {
+    NSUInteger from = NSMaxRange(places[at - 1].rangeValue), to = places[at].rangeValue.location;
+    return to > from ? [text substringWithRange:NSMakeRange(from, to - from)] : @"";
+}
+
+// Where in `mine`, the characters between two letters, the space goes that `theirs` has there; NSNotFound for nowhere. It goes after
+// what closes the word before. A hyphen is the source's own way to write the two, and an apostrophe the start of an ending ('m), but
+// where the other text has it before the space.
+static NSUInteger spaceIn(NSString *mine, NSString *theirs) {
+    static NSCharacterSet *closing, *opening, *apostrophes;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        closing = [NSCharacterSet characterSetWithCharactersInString:@",.!?;:)]}\u2026\u201D\u3001\u3002\uFF0C"];
+        opening = [NSCharacterSet characterSetWithCharactersInString:@"([{\u201C"];
+        apostrophes = [NSCharacterSet characterSetWithCharactersInString:@"'\u2019\u2018"];
+    });
+    NSUInteger space = [theirs rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location;
+    BOOL ends = [[theirs substringToIndex:space] rangeOfCharacterFromSet:apostrophes].location != NSNotFound;
+    NSUInteger at = 0;
+    while (at < mine.length) {
+        unichar c = [mine characterAtIndex:at];
+        if (![closing characterIsMember:c] && !(ends && [apostrophes characterIsMember:c])) break;
+        at++;
+    }
+    for (NSUInteger i = at; i < mine.length; i++) if (![opening characterIsMember:[mine characterAtIndex:i]]) return NSNotFound;
+    return at;
+}
+
+// The word parted at these places in its text, each with its time.
+static NSArray<SGKaraokeWord *> *parted(SGKaraokeWord *word, NSArray<NSNumber *> *cuts, NSArray<NSNumber *> *times) {
+    NSMutableArray<SGKaraokeWord *> *parts = [NSMutableArray array];
+    for (NSUInteger i = 0; i <= cuts.count; i++) {
+        NSUInteger from = i ? cuts[i - 1].unsignedIntegerValue : 0, to = i < cuts.count ? cuts[i].unsignedIntegerValue : word.text.length;
+        SGKaraokeWord *part = [SGKaraokeWord new];
+        part.text = [word.text substringWithRange:NSMakeRange(from, to - from)];
+        part.joined = !i && word.joined;
+        part.start = i ? times[i - 1].integerValue : word.start;
+        part.end = i < cuts.count ? times[i].integerValue : word.end;
+        NSMutableArray<SGKaraokePiece *> *own = [NSMutableArray array];
+        NSUInteger at = 0;
+        NSInteger end = 0;
+        for (SGKaraokePiece *piece in word.pieces) {
+            if (at >= from && at < to) {
+                [own addObject:piece];
+                end = MAX(end, piece.end);
+            }
+            at += piece.text.length;
+        }
+        // A pause between two pieces is no part of the word before it.
+        if (own.count) part.end = MAX(MIN(end, part.end), part.start);
+        if (own.count > 1) part.pieces = own;
+        [parts addObject:part];
+    }
+    return parts;
+}
+
+// The line with the spaces of `text`, which has the same letters; nil when it has them all.
+static SGKaraokeLine *spacedLine(SGKaraokeLine *line, NSString *text, BOOL whole) {
+    if ([SGKaraokeLineText(line) isEqualToString:text]) return nil;   // mostly none is missing
+    NSMutableArray<NSValue *> *theirs = [NSMutableArray array];
+    lettersAt(text, theirs);
+    NSCharacterSet *space = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    NSMutableArray<SGKaraokeWord *> *words = [NSMutableArray array];
+    BOOL changed = NO;
+    NSUInteger letters = 0;   // those of the words before
+    for (SGKaraokeWord *word in line.words) {
+        NSMutableArray<NSValue *> *places = [NSMutableArray array];
+        lettersAt(word.text, places);
+        NSMutableArray<NSNumber *> *cuts = [NSMutableArray array], *times = [NSMutableArray array];
+        for (NSUInteger i = 1; i < places.count && (whole || word.pieces) && !SGKaraokeWrapsBetweenPieces(word.text); i++) {
+            NSString *gap = between(text, theirs, letters + i);
+            if ([gap rangeOfCharacterFromSet:space].location == NSNotFound) continue;
+            NSUInteger cut = spaceIn(between(word.text, places, i), gap);
+            if (cut == NSNotFound) continue;
+            cut += NSMaxRange(places[i - 1].rangeValue);
+            NSInteger time = word.start + (word.end - word.start) * (NSInteger)i / (NSInteger)places.count;
+            if (word.pieces) {
+                NSUInteger at = 0;
+                SGKaraokePiece *starts = nil;
+                for (SGKaraokePiece *piece in word.pieces) {
+                    if (at == cut) starts = piece;
+                    at += piece.text.length;
+                }
+                if (!starts) continue;
+                time = starts.start;
+            }
+            [cuts addObject:@(cut)];
+            [times addObject:@(time)];
+        }
+        if (cuts.count) {
+            [words addObjectsFromArray:parted(word, cuts, times)];
+            changed = YES;
+        } else {
+            [words addObject:word];
+        }
+        letters += places.count;
+    }
+    if (!changed) return nil;
+    SGKaraokeLine *copy = [line copy];
+    copy.words = words;
+    // A translation made for the line before is still its own.
+    copy.givenText = line.givenText ?: SGKaraokeLineText(line);
+    return copy;
+}
+
+NSArray<SGKaraokeLine *> *SGKaraokeSpacedLines(NSArray<SGKaraokeLine *> *lines, NSArray<NSString *> *texts, BOOL whole) {
+    NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *byLetters = [NSMutableDictionary dictionary];
+    for (NSString *text in texts) {
+        NSString *letters = lettersAt(text, nil);
+        if (!letters.length) continue;
+        NSMutableArray<NSString *> *same = byLetters[letters] ?: (byLetters[letters] = [NSMutableArray array]);
+        [same addObject:text];
+    }
+    NSMutableDictionary<NSString *, NSNumber *> *sung = [NSMutableDictionary dictionary];
+    // A line sung again goes with the text's own turn of it.
+    SGKaraokeLine *(^spaced)(SGKaraokeLine *) = ^SGKaraokeLine *(SGKaraokeLine *line) {
+        NSString *letters = line ? lettersAt(SGKaraokeLineText(line), nil) : @"";
+        NSArray<NSString *> *same = byLetters[letters];
+        if (!same) return nil;
+        NSUInteger turn = sung[letters].unsignedIntegerValue;
+        sung[letters] = @(turn + 1);
+        return spacedLine(line, same[MIN(turn, same.count - 1)], whole);
+    };
+    NSMutableArray<SGKaraokeLine *> *all = nil;
+    for (NSUInteger i = 0; i < lines.count; i++) {
+        SGKaraokeLine *own = spaced(lines[i]), *backing = spaced(lines[i].backing);
+        if (!own && !backing) continue;
+        if (!all) all = [lines mutableCopy];
+        SGKaraokeLine *copy = own ?: [lines[i] copy];
+        if (backing) copy.backing = backing;
+        all[i] = copy;
+    }
+    return all;
 }
 
 void SGKaraokeAlignVoices(NSArray<SGKaraokeLine *> *lines) {
@@ -472,6 +646,44 @@ BOOL SGKaraokeHasTranslations(NSArray<SGKaraokeLine *> *lines) {
         if (line.translation.length) return YES;
     }
     return NO;
+}
+
+NSString *SGLanguageBase(NSString *tag) {
+    NSString *base = [tag componentsSeparatedByString:@"-"].firstObject.lowercaseString;
+    return [base isEqualToString:@"yue"] ? @"zh" : base;
+}
+
+// Chinese by its script alone: Chinese characters for most of its letters, and no Japanese or Korean ones.
+static BOOL readsChinese(NSString *text) {
+    NSUInteger han = 0, letters = 0;
+    for (NSUInteger i = 0; i < text.length; i++) {
+        unichar c = [text characterAtIndex:i];
+        if ((c >= 0x3041 && c <= 0x30FA) || (c >= 0xAC00 && c <= 0xD7A3)) return NO;
+        han += c >= 0x3400 && c <= 0x9FFF;
+        letters += [NSCharacterSet.letterCharacterSet characterIsMember:c];
+    }
+    return han * 2 > letters;
+}
+
+// Fewer characters than this say too little: a wrong guess would hide every translation of the song.
+static const NSUInteger kTellsLanguage = 200;
+
+void SGKaraokeDropForeignTranslations(NSArray<SGKaraokeLine *> *lines) {
+    NSMutableString *text = [NSMutableString string];
+    for (SGKaraokeLine *line in lines) {
+        if (line.translation.length && !line.translationMade && text.length < 1000) [text appendFormat:@"%@\n", line.translation];
+    }
+    if (!text.length) return;
+    NSMutableSet<NSString *> *own = [NSMutableSet set];
+    for (NSString *tag in NSLocale.preferredLanguages) [own addObject:SGLanguageBase(tag)];
+    if (!readsChinese(text) || [own containsObject:@"zh"] || [own containsObject:@"ja"]) {
+        if (text.length < kTellsLanguage) return;
+        NSString *language = CFBridgingRelease(CFStringTokenizerCopyBestStringLanguage((__bridge CFStringRef)text, CFRangeMake(0, (CFIndex)text.length)));
+        if (!language || [own containsObject:SGLanguageBase(language)]) return;
+    }
+    for (SGKaraokeLine *line in lines) {
+        if (!line.translationMade) line.translation = nil;
+    }
 }
 
 NSArray<SGKaraokeLine *> *SGKaraokeLinesTakingWords(NSArray<SGKaraokeLine *> *lines, NSArray<SGKaraokeLine *> *from, NSArray<SGKaraokeLine *> *to) {

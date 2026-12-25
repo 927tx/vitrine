@@ -4,6 +4,7 @@
 // this checkout's Musixmatch.m, LyricsTranslation.m, SavedTranslations.m and KaraokeTiming.m. Exits non-zero on the first
 // wrong answer.
 #import <UIKit/UIKit.h>
+#import <objc/runtime.h>
 #import "Shared/Lyrics/Lyrics.h"
 #import "Shared/LyricsSources/LyricsSources.h"
 #import "Settings/SGModPage.h"
@@ -14,12 +15,15 @@ NSString *SGL(NSString *english) { return english; }
 // What the files reach outside what is checked here; none of it is called.
 @implementation SGLyricsResult
 @end
+@implementation SGLyricsQuery
+@end
 @implementation SGModRow
 @end
 @implementation SGModSection
 @end
-void SGLyricsNoteReply(NSURLResponse *response, NSError *error) {}
-void SGLyricsNoteRefusal(NSString *source) {}
+static _Atomic NSUInteger sg_lost, sg_refusals;   // what the walk counts as lost, and as refused
+void SGLyricsNoteReply(NSURLResponse *response, NSError *error) { if (error) sg_lost++; }
+void SGLyricsNoteRefusal(NSString *source) { sg_refusals++; }
 SGLyricsResult *SGLyricsPlainResult(NSArray<NSString *> *rows) { return nil; }
 SGLyricsQuery *SGLyricsQueryFor(NSString *trackID) { return nil; }
 NSString *SGLyricsTranslationLanguage(void) { return nil; }
@@ -63,6 +67,11 @@ static NSInteger sg_status;
 static NSUInteger sg_requests;
 static BOOL sg_offline;   // the requests are lost on the way
 static BOOL sg_captcha;   // the requests are answered with a page
+static NSInteger sg_http = 200;   // the status of the reply itself
+static NSDictionary *sg_header;      // what every request but the token's says instead, when set
+static NSDictionary *sg_tokenHeader; // the same for the token's, which then has none
+static NSString *sg_oldToken;        // refused as no longer good
+static NSUInteger sg_tokens;         // the tokens asked for
 @interface SGFakeMusixmatch : NSURLProtocol
 @end
 @implementation SGFakeMusixmatch
@@ -78,9 +87,25 @@ static BOOL sg_captcha;   // the requests are answered with a page
     NSString *method = self.request.URL.lastPathComponent;
     BOOL lines = [method isEqualToString:@"crowd.track.translations.get"];
     id body = lines ? @{@"translations_list": sg_status == 200 ? @[@{@"translation": @{@"snippet": @"Rien", @"description": @"None"}}] : @[]}
-        : [method isEqualToString:@"token.get"] ? @{@"user_token": @"t"} : @{@"track": @{@"commontrack_id": @7}};
-    id reply = @{@"message": @{@"header": @{@"status_code": @(lines ? sg_status : 200)}, @"body": body}};
-    [self.client URLProtocol:self didReceiveResponse:[[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:200 HTTPVersion:nil headerFields:nil]
+        : @{@"track": @{@"commontrack_id": @7}};
+    if ([method isEqualToString:@"macro.subtitles.get"]) {
+        body = @{@"macro_calls": @{@"track.subtitles.get": @{@"message": @{@"body": @{@"subtitle_list": @[@{@"subtitle": @{@"subtitle_body":
+            @"[{\"text\":\"a\",\"time\":{\"total\":1}},{\"text\":\"b\",\"time\":{\"total\":3}},{\"text\":\"\",\"time\":{\"total\":5}}]"}}]}}}}};
+    }
+    NSDictionary *header = @{@"status_code": @(lines ? sg_status : 200)}, *instead = sg_header;
+    if ([method isEqualToString:@"token.get"]) {
+        sg_tokens++;
+        body = @{@"user_token": [NSString stringWithFormat:@"t%lu", (unsigned long)sg_tokens]};
+        instead = sg_tokenHeader;
+    } else if (sg_oldToken && [self.request.URL.query containsString:[@"usertoken=" stringByAppendingString:sg_oldToken]]) {
+        instead = @{@"status_code": @401, @"hint": @"renew"};
+    }
+    if (instead) {
+        header = instead;
+        body = @[];
+    }
+    id reply = @{@"message": @{@"header": header, @"body": body}};
+    [self.client URLProtocol:self didReceiveResponse:[[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:sg_http HTTPVersion:nil headerFields:nil]
           cacheStoragePolicy:NSURLCacheStorageNotAllowed];
     [self.client URLProtocol:self didLoadData:sg_captcha ? [@"<html>" dataUsingEncoding:NSUTF8StringEncoding] : [NSJSONSerialization dataWithJSONObject:reply options:0 error:nil]];
     [self.client URLProtocolDidFinishLoading:self];
@@ -96,6 +121,22 @@ static NSDictionary *translationsOf(NSString *track) {
     while (!answered && deadline.timeIntervalSinceNow > 0) [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
     return got;
 }
+
+static NSUInteger sg_readOnMain;   // words read on the main queue
+static NSUInteger linesOf(NSString *track) {
+    __block NSUInteger got = 0;
+    __block BOOL answered = NO;
+    sg_requests = sg_tokens = sg_lost = sg_refusals = 0;
+    SGLyricsQuery *query = [SGLyricsQuery new];
+    query.trackID = track;
+    SGMusixmatchAsk(query, ^(SGLyricsResult *result) { got = result.karaokeLines.count; answered = YES; });
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+    while (!answered && deadline.timeIntervalSinceNow > 0) [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    return got;
+}
+
+static NSString *storedToken(void) { return [NSUserDefaults.standardUserDefaults stringForKey:@"spotifyglass.musixmatch.token"]; }
+static void storeToken(NSString *token) { [NSUserDefaults.standardUserDefaults setObject:token forKey:@"spotifyglass.musixmatch.token"]; }
 
 #define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "FAILED line %d: %s\n", __LINE__, #cond); exit(1); } } while (0)
 
@@ -132,6 +173,11 @@ int main(int argc, const char *argv[]) {
         CHECK(translated[1] == lines[1] && !translated[1].translation);  // no match: the same line
         CHECK([translated[2].translation isEqualToString:@"Nothing"]);   // a translation of its own stays
         CHECK(!SGMusixmatchTranslatedLines(lines, @{@"nothing here": @"x"}));
+        // A line that had a word changed is found by the text its source gave.
+        SGKaraokeLine *changed = SGKaraokeEstimatedLines(@[@0, @2000], @[@"Où est le chat ?", @"Yeah"])[0];
+        CHECK(!SGMusixmatchTranslatedLines(@[changed], byLine));
+        changed.givenText = @"Où est l'amour ?";
+        CHECK([SGMusixmatchTranslatedLines(@[changed], byLine)[0].translation isEqualToString:@"Where is love?"]);
 
         // The saved ones are used with no request; asked for otherwise, and saved when the answer is about the track.
         [NSURLProtocol registerClass:SGFakeMusixmatch.class];
@@ -155,11 +201,14 @@ int main(int argc, const char *argv[]) {
             sg_status = status.integerValue;
             CHECK([translationsOf([@"m" stringByAppendingString:status.stringValue]) isEqualToDictionary:sg_onDisk] && sg_requests && sg_savedLines.count == 2);
             if (sg_status != 403) continue;
-            CHECK([translationsOf(@"m403") isEqualToDictionary:sg_onDisk] && !sg_requests);   // kept for this launch
+            // A network it answers no more: nothing is asked for a while.
+            CHECK(SGMusixmatchQuiet() && [translationsOf(@"m403") isEqualToDictionary:sg_onDisk] && !sg_requests);
+            [NSThread sleepForTimeInterval:0.6];
         }
         // "None" is saved; a refusal is not one.
         sg_onDisk = nil;
         CHECK(!translationsOf(@"m5") && sg_savedLines.count == 2);
+        [NSThread sleepForTimeInterval:1.1];   // the second 403 in a row pauses for twice as long
         sg_status = 404;
         CHECK(!translationsOf(@"m6") && sg_savedLines.count == 3 && !sg_savedLines.lastObject.count);
         // A token request answered with a captcha is a refusal: the next song asks for none.
@@ -168,6 +217,71 @@ int main(int argc, const char *argv[]) {
         CHECK(!translationsOf(@"m7") && sg_requests == 1);
         sg_captcha = NO;
         CHECK(!translationsOf(@"m8") && !sg_requests);
+
+        // Asked too often: the token stays, no new one is asked for, and nothing is asked until the pause is over. The song
+        // counts as lost and is not kept as one without lyrics.
+        [NSThread sleepForTimeInterval:0.6];
+        NSDictionary *captcha = @{@"status_code": @401, @"hint": @"captcha"};
+        storeToken(@"good");
+        // The lyrics are read in the network's callback.
+        class_addMethod(SGKaraokeWord.class, @selector(init), imp_implementationWithBlock(^id(SGKaraokeWord *word) {
+            if (NSThread.isMainThread) sg_readOnMain++;
+            return word;
+        }), "@@:");
+        CHECK(linesOf(@"s0") && sg_requests == 1 && !sg_readOnMain);
+        for (NSDictionary *limit in @[captcha, @{@"status_code": @402}, @{@"status_code": @403}, @{@"status_code": @429}]) {
+            NSString *track = [NSString stringWithFormat:@"s%@", limit[@"status_code"]];
+            sg_header = limit;
+            CHECK(!linesOf(track) && sg_requests == 1 && !sg_tokens && [storedToken() isEqualToString:@"good"]);
+            CHECK(sg_lost && !sg_refusals && SGMusixmatchQuiet());
+            sg_header = nil;
+            CHECK(!linesOf(track) && !sg_requests && sg_lost && !translationsOf(track) && !sg_requests);
+            CHECK(linesOf(@"s0") && !sg_requests);   // what it answered before stays
+            [NSThread sleepForTimeInterval:0.6];
+            CHECK(!SGMusixmatchQuiet() && linesOf(track) && sg_requests == 1 && [storedToken() isEqualToString:@"good"]);
+        }
+        // A 403 with no message at all, as this comes from a network it has shut out.
+        sg_http = 403;
+        sg_captcha = YES;
+        CHECK(!linesOf(@"n403") && sg_requests == 1 && !sg_tokens && SGMusixmatchQuiet() && [storedToken() isEqualToString:@"good"]);
+        CHECK(sg_lost && !sg_refusals);
+        sg_captcha = NO;
+        sg_http = 200;
+        CHECK(!linesOf(@"n404") && !sg_requests && sg_lost);
+        [NSThread sleepForTimeInterval:0.6];
+        CHECK(linesOf(@"n403") && sg_requests == 1);
+        // The same for the translations.
+        sg_status = 200;
+        sg_header = captcha;
+        CHECK(!translationsOf(@"s1") && sg_requests == 1 && [storedToken() isEqualToString:@"good"] && SGMusixmatchQuiet());
+        // Said again after the pause, it is twice as long; a real answer has the next one short again.
+        [NSThread sleepForTimeInterval:0.6];
+        CHECK(!linesOf(@"s2") && sg_requests == 1);
+        [NSThread sleepForTimeInterval:0.6];
+        CHECK(!linesOf(@"s2") && !sg_requests);
+        [NSThread sleepForTimeInterval:0.6];
+        sg_header = nil;
+        CHECK(linesOf(@"s2") && sg_requests == 1);
+        sg_header = captcha;
+        CHECK(!linesOf(@"s3") && sg_requests == 1);
+        [NSThread sleepForTimeInterval:0.6];
+        sg_header = nil;
+        CHECK(linesOf(@"s3") && sg_requests == 1);
+        // A token that is no longer good is replaced, once.
+        sg_oldToken = @"good";
+        CHECK(linesOf(@"s4") && sg_requests == 3 && sg_tokens == 1 && [storedToken() isEqualToString:@"t1"]);
+        storeToken(@"good");
+        CHECK(translationsOf(@"s5") && sg_tokens && ![storedToken() isEqualToString:@"good"]);
+        // With the new one refused too nothing is asked for a while, nor when no token is given.
+        storeToken(@"good");
+        sg_oldToken = @"";   // every token
+        CHECK(!linesOf(@"s6") && sg_requests == 3 && sg_tokens == 1 && !storedToken() && SGMusixmatchQuiet());
+        [NSThread sleepForTimeInterval:0.6];
+        sg_oldToken = nil;
+        sg_tokenHeader = captcha;
+        CHECK(!linesOf(@"s7") && sg_requests == 1 && sg_lost && SGMusixmatchQuiet());
+        CHECK(!linesOf(@"s7") && !sg_requests);
+        sg_tokenHeader = nil;
         [NSURLProtocol unregisterClass:SGFakeMusixmatch.class];
         [NSUserDefaults.standardUserDefaults removeObjectForKey:@"spotifyglass.musixmatch.token"];
 

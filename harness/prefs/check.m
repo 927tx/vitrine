@@ -7,6 +7,12 @@
 
 #define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #cond); exit(1); } } while (0)
 
+static NSUInteger asked;
+static BOOL anyOn(void) {
+    asked++;
+    return SGHidden(@"spotifyglass.test.flag") || SGHidden(@"spotifyglass.test.other");
+}
+
 int main(void) {
     @autoreleasepool {
         NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
@@ -73,6 +79,24 @@ int main(void) {
         [store setObject:@{@"a": @4} forKey:counter];
         CHECK(posts == 6 && SGInt(choice, 7) == 5);
 
+        // An answer over several switches is worked out once, and again after any change: through the accessors, straight
+        // to the store or from another thread. A tagged write leaves it.
+        NSString *other = @"spotifyglass.test.other";
+        [store removeObjectForKey:flag];
+        SGPrefsAnswer any = {0};
+        CHECK(!SGPrefsAnswered(&any, anyOn) && !SGPrefsAnswered(&any, anyOn) && asked == 1);
+        SGSetEnabled(other, YES);
+        CHECK(SGPrefsAnswered(&any, anyOn) && SGPrefsAnswered(&any, anyOn) && asked == 2);
+        [store setBool:NO forKey:other];
+        CHECK(!SGPrefsAnswered(&any, anyOn) && asked == 3);
+        elsewhere(^{ [store setBool:YES forKey:flag]; });
+        CHECK(SGPrefsAnswered(&any, anyOn) && asked == 4);
+        SGPrefsWriteUnmemoized(^{ [store setObject:@{@"a": @5} forKey:counter]; });
+        CHECK(SGPrefsAnswered(&any, anyOn) && asked == 4);
+        [store removeObjectForKey:flag];
+        [store removeObjectForKey:other];
+        CHECK(!SGPrefsAnswered(&any, anyOn));
+
         // SGString answers as -stringForKey: does, through the memo.
         NSString *text = @"spotifyglass.test.text";
         CHECK(SGString(text) == nil);
@@ -91,6 +115,32 @@ int main(void) {
         CHECK(SGArray(text) == nil);
         SGPrefsChanged();
         CHECK([SGArray(text) isEqualToArray:@[@"b"]]);
+
+        // SGObservePrefs: told of every write with the new value readable, on the writing thread, and what is kept is
+        // dropped once however many ask; one that writes nothing the accessors read keeps it.
+        __block int told = 0, first = 0;
+        __block NSThread *where = nil;
+        __block NSString *seen = nil;
+        SGObservePrefs(^{ first++; });
+        SGObservePrefs(^{ told++; where = NSThread.currentThread; seen = SGString(text); });
+        [store setObject:@"Large" forKey:text];
+        CHECK(told == 1 && first == 1 && where == NSThread.currentThread && [seen isEqualToString:@"Large"]);
+        asked = 0;
+        static SGPrefsAnswer kept;
+        SGPrefsAnswered(&kept, anyOn);
+        SGPrefsWriteUnmemoized(^{ [store setInteger:1 forKey:@"spotifyglass.test.counter"]; });
+        SGPrefsAnswered(&kept, anyOn);
+        CHECK(told == 2 && asked == 1);
+        __block NSThread *setter = nil;
+        dispatch_semaphore_t wrote = dispatch_semaphore_create(0);
+        [NSThread detachNewThreadWithBlock:^{
+            setter = NSThread.currentThread;
+            [store setObject:@"Small" forKey:text];
+            dispatch_semaphore_signal(wrote);
+        }];
+        dispatch_semaphore_wait(wrote, DISPATCH_TIME_FOREVER);
+        CHECK(told == 3 && where == setter && [seen isEqualToString:@"Small"]);
+        [store removeObjectForKey:@"spotifyglass.test.counter"];
 
         // The restart count: settings that read otherwise than they did before their first write, one put back no longer.
         CHECK(SGRestartCount() == 0);
@@ -143,6 +193,10 @@ int main(void) {
         CHECK(SGImportFits(rows, (@[@[@{@"title": @"A", @"enabled": @YES}]]), nil) && !SGImportFits(rows, @[@"A"], nil));
         CHECK(SGImportFits([rows stringByAppendingString:@".quick"], @[@"share"], nil));
         CHECK(SGImportFits(@"spotifyglass.redesign.player.menuRows.pages", @[@"track"], nil));
+
+        // What this phone's saved lyrics were made under stays here; whether to save any is a choice, and travels.
+        CHECK(SGPrefsKeyIsInstallState(@"spotifyglass.pixieOfflineLyricsSources") && SGPrefsKeyIsInstallState(@"spotifyglass.pixieOfflineLyricsRefresh"));
+        CHECK(!SGPrefsKeyIsInstallState(@"spotifyglass.pixieOfflineLyrics"));
 
         // A name joined to a folder stays in it.
         NSString *edits = @"spotifyglass.localFiles.edits", *links = @"spotifyglass.localFiles.lrcLinks", *fonts = @"spotifyglass.font.files";

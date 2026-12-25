@@ -8,6 +8,9 @@
 #import "Shared/LyricsSources/LyricsSources.h"
 #import "Settings/SGModPage.h"
 
+BOOL SGFlag(NSString *key, BOOL fallback) { return fallback; }   // LrcLib.m: no preference for words timed
+NSString *SGLyricsRomanised(NSString *text, BOOL japanese) { return nil; }   // SongMatch.m's, for titles in another script
+
 #define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "FAILED line %d: %s\n", __LINE__, #cond); exit(1); } } while (0)
 
 // What the files reach outside themselves for. The requests go to genius.com in live mode and
@@ -47,6 +50,7 @@ void SGLyricsGetJSON(NSURL *url, NSDictionary *headers, void (^done)(id root)) {
     NSData *body = fetched(url);
     done(body ? [NSJSONSerialization JSONObjectWithData:body options:0 error:nil] : nil);
 }
+void SGLyricsGetJSONThen(NSURL *url, NSDictionary *headers, id (^parse)(id root), void (^done)(id parsed)) { SGLyricsGetJSON(url, headers, ^(id root) { done(parse(root)); }); }
 void SGLyricsPostJSON(NSURL *url, NSDictionary *headers, id body, void (^done)(id root)) { done(nil); }
 void SGLyricsGetText(NSURL *url, void (^done)(NSString *text)) {
     NSData *body = fetched(url);

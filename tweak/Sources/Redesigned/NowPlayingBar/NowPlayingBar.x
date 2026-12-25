@@ -23,6 +23,7 @@
 // its width, on its own pane.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRBackdropLuma.h"
+#import "Redesigned/Kit/SGRBridges.h"
 #import "Redesigned/Kit/SGRRestyle.h"
 #import "Redesigned/Kit/SGRRepaint.h"
 #import "Redesigned/Kit/SGRGlass.h"
@@ -817,12 +818,22 @@ static void refreshBarPlayGlyph(BOOL animated) {
     [glyph setSymbol:(state.isPaused ? @"play.fill" : @"pause.fill") animated:animated];
 }
 
+static void barTextsFollowPlayer(void);
+static void barTextsScrollAgain(void);
+
 @interface SGRBarPlayWatcher : NSObject <SGPlayerStateObserver>
 @end
 
-@implementation SGRBarPlayWatcher
+@implementation SGRBarPlayWatcher {
+    NSString *_uri;
+}
 - (void)playerStateDidChange:(SPTPlayerState *)state {
     refreshBarPlayGlyph(YES);
+    barTextsFollowPlayer();
+    // The next song's page may have been laid out long before, beside the bar's window, and had its turns there.
+    NSString *uri = SGURIString(state.track.URI);
+    if (uri && ![uri isEqualToString:_uri]) barTextsScrollAgain();
+    _uri = uri ?: _uri;
     [sg_barNextButton updateAvailability:YES];
 }
 - (void)barPlayTapped {
@@ -1332,6 +1343,8 @@ static UIColor *artistsInk(void) {
 @interface SGRBarText : UIView
 @property (nonatomic, readonly) SGMarqueeLabel *title, *artists;
 @property (nonatomic) BOOL inRow;
+- (void)followPlayer;
+- (void)scrollAgain;
 @end
 
 @implementation SGRBarText
@@ -1345,9 +1358,22 @@ static UIColor *artistsInk(void) {
     _artists = [SGMarqueeLabel new];
     _artists.textColor = artistsInk();
     _artists.font = SGRLookFont(SGRFont(UIFontTextStyleFootnote, UIFontWeightRegular, UIContentSizeCategoryLarge));
+    _title.partner = _artists;
+    _artists.partner = _title;
+    [self followPlayer];
     [self addSubview:_title];
     [self addSubview:_artists];
     return self;
+}
+
+// A line that scrolls keeps the screen drawing, so long ones stand still while the song does, and under the open player.
+- (void)followPlayer {
+    SPTPlayerState *state = SGPlayerState();
+    _title.held = _artists.held = !state || state.isPaused || SGPlayerCovers(self.window);
+}
+
+- (void)scrollAgain {
+    [_title scrollAgain];   // and the artists with it
 }
 
 - (void)layoutSubviews {
@@ -1371,7 +1397,11 @@ static UIColor *artistsInk(void) {
         if (!CGRectEqualToRect(_title.frame, titleFrame)) _title.frame = titleFrame;
         if (!CGRectEqualToRect(_artists.frame, artistsFrame)) _artists.frame = artistsFrame;
         CGFloat artistsAlpha = two ? 1 : 0;
-        if (_artists.alpha != artistsAlpha) _artists.alpha = artistsAlpha;
+        if (_artists.alpha != artistsAlpha) {
+            _artists.alpha = artistsAlpha;
+            // It had its turns unseen in the tab bar's row.
+            if (two) [self scrollAgain];
+        }
         return;
     }
     static UIFont *compactTitleFont, *compactArtistsFont;
@@ -1426,6 +1456,14 @@ static BOOL sg_placingText;
 
 // The pages' texts, one of them in the middle of the bar at rest.
 static NSHashTable<SGRBarText *> *sg_texts;
+
+static void barTextsFollowPlayer(void) {
+    for (SGRBarText *text in sg_texts) [text followPlayer];
+}
+
+static void barTextsScrollAgain(void) {
+    for (SGRBarText *text in sg_texts) [text scrollAgain];
+}
 
 // The glass is dimmed for what is behind the lines in sight: as high as they are, and as wide as the pages' window, so a
 // swipe to the next page changes nothing. The list keeps other pages beside that window, or hidden in it.
@@ -1903,7 +1941,6 @@ static void styleNowPlayingBar(UIViewController *container) {
     // frame stands for it, as before, since that box is padded.
     sg_trackFrame = card || strip ? trackFrame(bar, card, strip, stripFrame, container.view, &stripAbove) : CGRectNull;
     placeInline(container);
-    SGRPlayerAppleMiniConnectIn(bar);
 
     if (compact) {
         // Flush any constraint changes from setEdges / tuckExtras so card, artwork, text and buttons have settled frames.
@@ -2150,6 +2187,7 @@ static void chromeLaidOut(void) {
     SGPlayerBarDrop = ^CGFloat { return SGRNowPlayingBarInlineShift(); };
     sg_barPlayWatcher = [SGRBarPlayWatcher new];
     SGAddPlayerStateObserver(sg_barPlayWatcher);
+    SGRObservePlayerTransition(sg_barPlayWatcher, nil, ^(id watcher) { barTextsFollowPlayer(); });
     SGRBarMotionStart();
     // Below iOS 26 only: the redesign's iOS 26 bar stays as it is on main.
     if (SGBelowiOS26()) {

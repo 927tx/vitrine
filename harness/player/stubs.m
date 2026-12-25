@@ -36,6 +36,11 @@ NSString *SGURIString(id uri) {
 // A player that plays what the harness tells it to, reporting on the main thread the way
 // Shared/Player/PlayerState.x moves Spotify's reports onto it.
 @implementation SPTPlayerTrack
+- (id)copyWithZone:(NSZone *)zone {
+    SPTPlayerTrack *copy = [SPTPlayerTrack new];
+    for (NSString *key in @[@"URI", @"metadata", @"artistName"]) [copy setValue:[self valueForKey:key] forKey:key];
+    return copy;
+}
 @end
 @implementation SPTPlayerOptions
 @end
@@ -43,6 +48,11 @@ static NSString *sg_named;   // see SGRHarnessNames
 NSInteger SGKaraokePositionMs(void);
 @implementation SPTPlayerState
 // The harness' own clock, which in `next` is still the song before's.
+- (id)copyWithZone:(NSZone *)zone {
+    SPTPlayerState *copy = [SPTPlayerState new];
+    for (NSString *key in @[@"track", @"isPaused", @"isPlaying", @"playbackSpeed", @"duration"]) [copy setValue:[self valueForKey:key] forKey:key];
+    return copy;
+}
 - (double)position { return sg_named ? 0 : SGKaraokePositionMs() / 1000.0; }
 @end
 
@@ -126,7 +136,9 @@ NSArray<SGKaraokeLine *> *SGKaraokeLinesForTrack(NSString *trackID) { return sg_
 void SGKaraokeKeepLines(NSString *trackID, NSArray<SGKaraokeLine *> *lines) { sg_lines = lines; }
 void SGKaraokeRequestLyrics(NSString *trackID) {}
 NSNotificationName const SGKaraokeLinesKeptNotification = @"harness.karaokeLinesKept";
-BOOL SGKaraokeLooking(NSString *trackID) { return NO; }
+static BOOL sg_looking;   // the `late` scenario: the lines are still being looked for
+void SGRHarnessLooking(BOOL looking) { sg_looking = looking; }
+BOOL SGKaraokeLooking(NSString *trackID) { return sg_looking; }
 id SGKaraokePlayer(void) { return nil; }
 SPTPlayerTrack *SGKaraokeTrackFor(NSString *trackID) { return nil; }
 void SGKaraokeRememberTrack(SPTPlayerTrack *track, NSString *trackID) {}
@@ -330,6 +342,7 @@ BOOL SGKaraokeInAnotherLanguage(NSArray<SGKaraokeLine *> *lines, NSString *langu
 NSString *SGLyricsErrorTitle(NSString *error) { return @"Translation Failed"; }
 @implementation SGSponsorBlockOverlay
 + (void)attachToSlider:(UIView *)slider {}
++ (void)sliderLaidOut:(UIView *)slider {}
 + (void)refreshAll {}
 @end
 
@@ -358,7 +371,12 @@ void SGRDJPlayerMenuWatch(UIView *button) {}
 // Shared/LyricsPiP.
 void SGLyricsPiPWatch(UIView *lyrics) { NSLog(@"harness: the Picture in Picture window is told of the lyrics in %@", lyrics.window.class); }
 // SGRPlainCheck.x.
-BOOL SGRPlainCheckOn(void) { return NSProcessInfo.processInfo.environment[@"HARNESS_PLAIN"] != nil; }
+static BOOL starLook(void) { return NSProcessInfo.processInfo.environment[@"HARNESS_STAR"] != nil; }
+BOOL SGRPlainCheckOn(void) { return starLook() || NSProcessInfo.processInfo.environment[@"HARNESS_PLAIN"] != nil; }
+NSString *SGRSaveSymbol(BOOL saved) {
+    if (starLook()) return saved ? @"star.fill" : @"star";
+    return saved ? @"checkmark" : @"plus";
+}
 // ArtistBlock.m: the mock tracks have one artist each, which the landscape player reads from the track itself.
 NSString *const SGArtistName = @"name";
 NSArray<NSDictionary *> *SGArtistsOfTrack(id track) { return @[]; }

@@ -17,7 +17,11 @@ starred out:
   one letter, and a word with another number of letters than the starred one is refused;
 - 40,000 random words of such letters (a fixed seed), starred out and cut into pieces anywhere: nothing but stars
   changes, and to nothing but the word;
-- word times, joined pieces, backing vocals, the translation and the line's case stay.
+- another song's words (`SGLyricsAreOtherSongs`, the made-up songs in `songs.h`): two songs are told apart, and starred,
+  translated, romanised, traditional, cut, reordered, remixed and very short words are not taken for another song's;
+- word times, joined pieces, backing vocals, the translation and the line's case stay;
+- one source's words on another's timing (`SGLyricsJoinedLines`): one to three words that differ are replaced one for one, longer
+  runs, another number of words, starred words and runs across two lines stay, and so does every time.
 
 It prints `lyrics-words: all checks passed`, or `FAILED line N` with the check that failed. Which sources are asked,
 and when, is checked by `../lyrics-walk/`.

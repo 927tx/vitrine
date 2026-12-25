@@ -447,7 +447,7 @@ static BOOL adFree(void) {
     _lyricsTip = (UILabel *)((UIStackView *)lyrics.arrangedSubviews.lastObject).arrangedSubviews.lastObject;
     BOOL liveActivity = NO;
     if (@available(iOS 17.0, *)) liveActivity = YES;
-    UIStackView *airPods = cardRow(@"airpods.pro", liveActivity ? @"AirPods gestures, Live Activity" : @"AirPods gestures",
+    UIStackView *airPods = cardRow(@"airpodspro", liveActivity ? @"AirPods gestures, Live Activity" : @"AirPods gestures",
                                    liveActivity ? @"Nod twice or shake your head to control the music, with a chime; and the track on the "
                                                   @"lock screen. Either look.\nVitrine settings > AirPods gestures, Live Activity"
                                                 : @"Nod twice or shake your head to control the music, with a chime. Either look."
@@ -683,6 +683,9 @@ static BOOL adFree(void) {
 }
 
 - (void)picked:(SGLookCard *)card {
+    // A stack counts each `hidden` its rows are given in an animation, the same one again too, so after a few taps on the
+    // picked card the other's did not show its note.
+    if (card.selected) return;
     _redesigned.selected = card == _redesigned;
     _legacy.selected = card == _legacy;
     [self.view layoutIfNeeded];
