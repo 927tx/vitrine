@@ -17,19 +17,65 @@ static char kMarksKey, kButtonKey, kMiddleKey, kPinKey, kBesideKey, kTakenKey, k
 
 #pragma mark - between the times
 
-// The empty top of the unit that lies over this one leaves the button its touches; a control there keeps its own.
-static void reachButton(UIView *unit, SGRChorusButton *button) {
+static char kChipsKey;
+static char kHandsKey;   // on a stack that hands the chips in its units their touches
+
+UIControl *SGRChipAt(UIView *unit, CGPoint point) {
+    for (UIControl *chip in (NSHashTable<UIControl *> *)objc_getAssociatedObject(unit, &kChipsKey)) {
+        if (!chip.hidden && [chip pointInside:[unit convertPoint:point toView:chip] withEvent:nil]) return chip;
+    }
+    return nil;
+}
+
+static BOOL inControl(UIView *view, UIView *stack) {
+    for (; view && view != stack; view = view.superview) if ([view isKindOfClass:UIControl.class]) return YES;
+    return NO;
+}
+
+// The empty top of the unit that lies over this one leaves the chips their touches; a control there keeps its own, but for
+// SGRChipOverControls under the quality chip. Asked of the units in the stack at each touch: Spotify keeps a set of units for
+// each kind of playback (music, a video, a podcast) and swaps them in one stack, ModeRendererDefault's bottomStackView, so
+// the unit that came last is not always the one in it.
+void SGRChipTakesTouches(UIView *unit, UIControl *chip) {
+    NSHashTable<UIControl *> *chips = objc_getAssociatedObject(unit, &kChipsKey);
+    if (!chips) {
+        chips = [NSHashTable weakObjectsHashTable];
+        objc_setAssociatedObject(unit, &kChipsKey, chips, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [chips addObject:chip];
     UIView *stack = unit.superview;
-    if (!stack || button.under == stack) return;
-    button.under = stack;
+    if (!stack || objc_getAssociatedObject(stack, &kHandsKey)) return;
+    objc_setAssociatedObject(stack, &kHandsKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UIView *weakStack = stack;
-    __weak UIView *weakUnit = unit;
-    __weak SGRChorusButton *weakButton = button;
-    SGRFilterHitTest(stack, ^UIView *(UIView *hit, CGPoint point) {
-        UIView *over = weakStack, *under = weakUnit;
-        if (hit != over && hit.superview != over) return hit;
-        return under && SGRChorusTakes(under, [over convertPoint:point toView:under]) ? weakButton : hit;
+    BOOL hands = SGRFilterHitTest(stack, ^UIView *(UIView *hit, CGPoint point) {
+        UIView *over = weakStack;
+        if (!hit) return hit;
+        for (UIView *under in over.subviews) {
+            UIControl *chip = under.hidden || under.alpha < 0.01 ? nil : SGRChipAt(under, [over convertPoint:point toView:under]);
+            if (!chip) continue;
+            CGPoint at = [over convertPoint:point toView:chip];
+            if (inControl(hit, over)) {
+                CGRect face = UIEdgeInsetsInsetRect(chip.bounds, SGRChipReach);
+                if ([chip isKindOfClass:SGRChorusButton.class] || at.y < CGRectGetMinY(face) || at.y > CGRectGetMaxY(face) + SGRChipOverControls) return hit;
+            }
+            // The chip's own answer: below iOS 26 a view over it opens its menu (SGRDropdownButtons.x).
+            return [chip hitTest:at withEvent:nil] ?: hit;
+        }
+        return hit;
     });
+    if (!hands) SGLog(@"redesign player: %@ cannot hand the chips their touches", NSStringFromClass(object_getClass(stack)));
+}
+
+static BOOL hasRoom(UIView *unit, UILabel *taken, UILabel *remaining, CGFloat width) {
+    CGFloat time = MAX(taken.intrinsicContentSize.width, remaining.intrinsicContentSize.width);
+    return width <= unit.bounds.size.width - 2 * (kRowInset + time + kFree);
+}
+
+BOOL SGRChorusFitsBeside(UIView *unit, UILabel *taken, UILabel *remaining, CGFloat beside) {
+    if (!SGRChorusAhead()) return YES;
+    SGRChorusButton *button = objc_getAssociatedObject(unit, &kButtonKey);
+    if (!button) return SGRChorusPlaceBetween(unit, taken, remaining, beside) != 0;
+    return hasRoom(unit, taken, remaining, beside + SGRChipApart + button.intrinsicContentSize.width);
 }
 
 CGFloat SGRChorusPlaceBetween(UIView *unit, UILabel *taken, UILabel *remaining, CGFloat beside) {
@@ -46,7 +92,7 @@ CGFloat SGRChorusPlaceBetween(UIView *unit, UILabel *taken, UILabel *remaining, 
         objc_setAssociatedObject(unit, &kButtonKey, button, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(unit, &kMiddleKey, middle, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    reachButton(unit, button);
+    SGRChipTakesTouches(unit, button);
     // Pinned to the times, not placed: Spotify's stack puts them there after the unit has laid out.
     if (!pin.active || pin.secondItem != taken.superview) {
         pin.active = NO;
@@ -57,17 +103,13 @@ CGFloat SGRChorusPlaceBetween(UIView *unit, UILabel *taken, UILabel *remaining, 
     }
     [button takeLook:taken];
     CGFloat own = button.intrinsicContentSize.width, both = beside > 0 ? beside + SGRChipApart + own : own;
-    CGFloat time = MAX(taken.intrinsicContentSize.width, remaining.intrinsicContentSize.width);
-    button.fits = both <= unit.bounds.size.width - 2 * (kRowInset + time + kFree);
+    button.fits = hasRoom(unit, taken, remaining, both);
     BOOL shares = beside > 0 && button.fits && SGRChorusAhead();
+    // Up to the middle between the two while they stand together: it is always the one on the right.
+    button.reach = UIEdgeInsetsMake(6, beside > 0 ? SGRChipApart / 2 : 12, 8, 12);
     // Left where it was as it fades: only the text beside it goes back to the middle.
     if (shares || beside <= 0) middle.constant = shares ? (both - own) / 2 : 0;
     return shares ? (beside - both) / 2 : 0;
-}
-
-BOOL SGRChorusTakes(UIView *unit, CGPoint point) {
-    SGRChorusButton *button = objc_getAssociatedObject(unit, &kButtonKey);
-    return button && !button.hidden && [button pointInside:[unit convertPoint:point toView:button] withEvent:nil];
 }
 
 static NSHashTable<UIView *> *sg_units;
@@ -170,6 +212,9 @@ static void placeMarks(UISlider *slider) {
         for (UIView *unit in sg_units.allObjects) placeIn(unit);
         // A paused song's bar lays nothing out by itself.
         for (UISlider *bar in sg_bars.allObjects) placeMarks(bar);
+    }];
+    [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityDarkerSystemColorsStatusDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+        for (UIView *unit in sg_units.allObjects) placeIn(unit);
     }];
     SGRChorusStart();
 }

@@ -6,9 +6,9 @@
 #import <Foundation/Foundation.h>
 #import "Shared/AdBlock/Protobuf.h"
 
-// ExtensionKind, as many as the mod asks for: spotify.canvaz.cache.EntityCanvazResponse.Canvaz, spotify.metadata.Track
-// and .Show, and spotify.contentagnostic.v2.OnPlatformReputationTrait.
-enum { SGMetadataCanvas = 1, SGMetadataTrack = 10, SGMetadataShow = 11, SGMetadataReputation = 185 };
+// ExtensionKind, as many as the mod asks for: spotify.canvaz.cache.EntityCanvazResponse.Canvaz, spotify.metadata.Track,
+// .Show and .Episode, and spotify.contentagnostic.v2.OnPlatformReputationTrait.
+enum { SGMetadataCanvas = 1, SGMetadataTrack = 10, SGMetadataShow = 11, SGMetadataEpisode = 12, SGMetadataReputation = 185 };
 
 NSData *SGMetadataRequest(NSArray<NSString *> *uris, NSArray<NSNumber *> *kinds);
 // The status of the reply's first message: 404 for one Spotify does not have, 451 for one it withholds for legal
@@ -16,3 +16,5 @@ NSData *SGMetadataRequest(NSArray<NSString *> *uris, NSArray<NSNumber *> *kinds)
 NSInteger SGMetadataStatus(NSData *reply);
 // Each message in the reply that was answered with a 200, with what it is of and its kind.
 void SGMetadataEach(NSData *reply, void (^use)(NSString *uri, uint64_t kind, NSArray<SGPBField *> *message));
+// The address of the artist, album or other `type` with the 16 byte id a message names it by, nil for another length.
+NSString *SGMetadataURI(NSString *type, NSData *identifier);

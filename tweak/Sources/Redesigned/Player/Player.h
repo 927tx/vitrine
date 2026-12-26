@@ -10,7 +10,8 @@
 //     PlayerHeader.x     the grabber in place of the down arrow, and the ⋯ at the end of the title row
 //     PlayerTitle.x      the title and the artist in the Music app's type
 //     PlayerControls.x   previous, play and next as bare glyphs, shuffle and repeat hidden on request, monospaced times
-//     PlayerQuality.x    the streaming quality on a chip between the times, off until switched on
+//     PlayerQuality.x    the streaming quality on a chip between the times, off until switched on; a tap opens
+//                        PlayerQualityMenu.x, the levels to pick from
 //     PlayerChorus.h     a mark over the progress bar for each chorus, and the button to the next one between the times
 //     PlayerFooter.x     share gone, lyrics, Connect and queue as one row of three glyphs
 //     PlayerVolume.m     the volume slider between the controls and the footer: this iPhone's, or the Connect device's
@@ -20,6 +21,8 @@
 //     PlayerScroll.x     the list held at its top, so the player is one screen and cannot be scrolled up,
 //                        and its pull held off while the progress bar is scrubbed
 //     PlayerLyrics.x     the lyrics in the player: the cover as a thumbnail, the title up beside it
+//     PlayerQueue.m      the queue where the lyrics go: what played, was queued and comes, moved, removed and cleared through
+//                        Shared/Player/SGQueueEdit.h
 //     PlayerLyricLine.x  the line being sung over the progress bar (SGRLyricLine.h), and the room it stands in
 //     PlayerGestures.x   the gestures' hookup
 //     PlayerMorph.x      the open and close grown out of the now playing bar's card, the cover flown
@@ -118,13 +121,17 @@ UIImage *SGRPlayerCoverPicture(void);
 CGFloat SGRPlayerCoverScale(void);
 // The shadow of the cover as it is now, playing or paused, on the plate of a stand-in that is drawn at its own size.
 void SGRPlayerShadeCover(SGRShadowPlate *plate);
-// The cover's look: rounded (0) or square (1) corners, and its size in percent of the room the player gives it. Both
+// The cover's look: a card with rounded (0) or square (1) corners, or the whole top of the player (2, Full width,
+// PlayerMotion.x), where whatever still shows a card shows the rounded one. And its size in percent of the room the player gives it. Both
 // apply at once with SGRPlayerCoverLookChanged. The corner radius is the unscaled cover's.
 #define SGRKeyPlayerCoverShape @"spotifyglass.redesign.player.coverShape"
 #define SGRKeyPlayerCoverSize @"spotifyglass.redesign.player.coverSize"
 static const NSInteger SGRPlayerCoverSizeLeast = 70;
 NSInteger SGRPlayerCoverSize(void);
 CGFloat SGRPlayerCoverRadius(void);
+// Full width is picked, on an iPhone; and whether that is for what `uri` names: a song, a local file's too.
+BOOL SGRPlayerCoverFills(void);
+BOOL SGRPlayerCoverFillsFor(NSString *uri);
 void SGRPlayerCoverLookChanged(void);
 // The band that cover sits in -- the room the player gives its artwork, between the header row and the
 // title -- in `host`'s coordinates; CGRectNull when no cover has laid out.
@@ -139,6 +146,14 @@ BOOL SGRPlayerLyricsAvailable(void);
 // None yet, but they are being looked for: the button works, and the page says so until they are here.
 BOOL SGRPlayerLyricsComing(void);
 BOOL SGRPlayerLyricsOpen(void);
+// The queue in the lyrics' place (PlayerQueue.h): on until switched off.
+#define SGRKeyPlayerQueue @"spotifyglass.redesign.player.queue"
+BOOL SGRPlayerQueueOpen(void);
+// Whether the cover is the thumbnail, with the lyrics or the queue under it.
+BOOL SGRPlayerStageOpen(void);
+// Opens the queue in the player, in the lyrics' place when they are up, or puts the cover back. NO when Spotify's own page is
+// to open instead.
+BOOL SGRPlayerToggleQueue(void);
 // The listener touched the player: lyrics that the DJ's words put away do not come back with the song.
 void SGRPlayerLyricsStayAway(void);
 // Opens the transcript of the podcast episode playing, which stands in for lyrics. NO for anything else.
@@ -199,9 +214,17 @@ SGModRow *SGRLyricsHideRow(void);
 // On until switched off. Placed by the footer's layout, between the controls (`controls`) and the footer row
 // (`row`), both arranged in Spotify's bottom stack, `margin` in from each side.
 #define SGRKeyPlayerVolume @"spotifyglass.redesign.player.volume"
+// Spotify's sound read into SGRSpectrum.h while anything asks: each YES is paired with a NO (PlayerVisualiser.m).
+void SGRPlayerSoundWanted(BOOL wanted);
+
 BOOL SGRPlayerVolumeOn(void);
 // The same slider for a player style (Theme/): `ink` up to a white knob, `empty` past it, no speakers at its ends.
 UIControl *SGRPlayerVolumeRowInked(UIColor *ink, UIColor *empty);
+// An inked row's white dot drawn as `picture` instead, at the picture's size.
+void SGRPlayerVolumeRowKnob(UIControl *row, UIImage *picture);
+// An inked row's track as a square bar `height` tall that doesn't grow when held: `full` shows up to the value over `empty`,
+// each a picture of the whole track.
+void SGRPlayerVolumeRowBar(UIControl *row, CGFloat height, UIImage *full, UIImage *empty);
 // YES when the row shows; NO when it is off, has no controls to sit under or no room between them and the footer.
 BOOL SGRPlayerPlaceVolume(UIView *stack, UIView *controls, UIView *row, CGFloat margin);
 // Called after any slider's setValue:animated: (PlayerFooter.x), so the row follows its hidden system slider.
@@ -285,6 +308,7 @@ void SGRPlayerLyricsButtonFollow(SGRGlyphButton *button);
 // device may have changed (PlayerFooter.x).
 void SGRPlayerShowRoute(SGRGlyphView *glyph);
 NSString *SGRPlayerRouteName(void);
+BOOL SGRPlayerPlaysElsewhere(void);   // on another Connect device
 void SGRPlayerOpenConnect(void);
 extern NSNotificationName const SGRPlayerRouteDidChangeNotification;
 
@@ -315,9 +339,16 @@ void SGRPlayerMotionLyricsChanged(void);
 void SGRPlayerMotionFieldLaidOut(void);
 // A cover in the player laid out: hides it while a clip plays.
 void SGRPlayerMotionCoverLaidOut(void);
-// A clip is playing in place of the cover, which is then hidden: the lyrics' thumbnail and the open's
-// flown cover fade where they are rather than flying to or from it.
+// A clip is playing in place of the cover.
 BOOL SGRPlayerMotionShowing(void);
+// A clip or a full width cover is in the card's place, which is then hidden: the lyrics' thumbnail and the open's
+// flown cover fade where they are rather than flying to or from it.
+BOOL SGRPlayerCoverReplaced(void);
+// The cover's shape was changed, or the playing song's cover came in: shows it at full width, or the card.
+void SGRPlayerMotionFollowCover(void);
+// A view that draws `cover` as the player does at full width, its own bounds filled, for the Player page's showcase;
+// `last` is the one it got before, or nil.
+UIView *SGRPlayerCoverPreview(UIView *last, UIImage *cover);
 // Lets the playing track's clip go, and looks it up again when the background is now Animated. For the ⋯ menu's
 // switches, after they store the background.
 void SGRPlayerMotionFollowBackground(void);

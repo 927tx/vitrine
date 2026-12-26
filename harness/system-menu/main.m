@@ -14,7 +14,9 @@
 #import <UIKit/UIKit.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import "Headers/SPTPlayer.h"
 #import "Redesigned/ContextMenu/ContextMenu.h"
+#import "Redesigned/Player/Player.h"
 #import "Shared/LyricsSources/LyricsSources.h"
 #import "Shared/Player/PodcastChapters.h"
 #import "Shared/Player/SleepTimer.h"
@@ -29,7 +31,6 @@ void SGStatsMenuInstall(UIViewController *menu) {}
 BOOL SGIsAlertController(UIViewController *controller) { return [controller isKindOfClass:UIAlertController.class]; }
 void SGPlayerStylePanel(UIView *content) {}
 
-void SGRPlayerMenuWatch(UIView *button);
 // touch.m: a finger's touches, through UIKit's own recognizers.
 extern void SGHarnessTap(UIWindow *window, CGPoint point);
 
@@ -97,7 +98,8 @@ BOOL SGLyricsIsAnotherSong(NSString *trackID, SGLyricsResult *result) { return N
 void SGLyricsAskOffers(NSString *trackID) {}
 NSDictionary<NSString *, NSString *> *SGLyricsOffersUnanswered(NSString *trackID) { return @{}; }
 NSNotificationName const SGLyricsOffersDidChangeNotification = @"SGLyricsOffersDidChangeNotification";
-void SGPresentPopover(UIViewController *panel, UIView *from) { NSLog(@"[harness] popover %@", NSStringFromClass(panel.class)); }
+int sg_karaokePanels;
+void SGPresentPopover(UIViewController *panel, UIView *from) { sg_karaokePanels += [panel.title isEqualToString:@"Karaoke"]; NSLog(@"[harness] popover %@", NSStringFromClass(panel.class)); }
 NSString *SGLyricsChosenSource(NSString *trackID) { return nil; }
 NSDictionary<NSString *, SGLyricsResult *> *SGLyricsOffersSoFar(NSString *trackID, NSArray<NSString *> **asking) { return @{}; }
 void SGLyricsChooseSource(NSString *trackID, NSString *key) {}
@@ -124,11 +126,34 @@ static BOOL chapterRun(void) { return is(@"chapters") || is(@"nochapters"); }
 - (BOOL)isPaused { return NO; }
 - (double)position { return 10; }
 @end
-SPTPlayerState *SGPlayerState(void) { return chapterRun() ? (id)[SGHarnessState new] : nil; }
-id SGPlayer(void) { return nil; }
+
+// The player of `modes`: it keeps shuffle and repeat, says what Spotify refuses, and writes down each command it takes.
+@interface SGHarnessModes : NSObject
+@property (nonatomic, copy) NSString *URI, *trackTitle, *contextURI;
+@property (nonatomic, readonly) BOOL shufflingContext, repeatingContext, repeatingTrack;
+@property (nonatomic, copy) NSSet<NSString *> *disallowTogglingShuffleReasons, *disallowTogglingRepeatContextReasons, *disallowTogglingRepeatTrackReasons;
+@property (nonatomic, strong) NSMutableArray<NSString *> *told;
+@end
+@implementation SGHarnessModes
+// The state, its track, its options and its restrictions in one object.
+- (id)state { return self; }
+- (id)track { return self; }
+- (id)options { return self; }
+- (id)restrictions { return self; }
+- (BOOL)isPaused { return NO; }
+- (double)position { return 10; }
+- (id)setShufflingContext:(BOOL)on { _shufflingContext = on; [self.told addObject:on ? @"shuffle on" : @"shuffle off"]; return nil; }
+- (id)setRepeatingContext:(BOOL)on { _repeatingContext = on; [self.told addObject:on ? @"context on" : @"context off"]; return nil; }
+- (id)setRepeatingTrack:(BOOL)on { _repeatingTrack = on; [self.told addObject:on ? @"track on" : @"track off"]; return nil; }
+@end
+static SGHarnessModes *sg_modes;
+static BOOL sg_modesDJ;   // the ⋯ is the one of Spotify's DJ
+NSString *const SGDJMark = @"spotify:internal:vitrine-dj:";
+SPTPlayerState *SGPlayerState(void) { return sg_modes ? (id)sg_modes : chapterRun() ? (id)[SGHarnessState new] : nil; }
+id SGPlayer(void) { return sg_modes; }
 id SGKaraokePlayer(void) { return nil; }
 NSInteger SGKaraokePositionMs(void) { return -1; }
-NSString *SGURIString(id uri) { return chapterRun() ? uri : nil; }
+NSString *SGURIString(id uri) { return chapterRun() || sg_modes ? uri : nil; }
 
 NSNotificationName const SGPodcastChaptersDidLoadNotification = @"SGPodcastChaptersDidLoadNotification";
 @implementation SGPodcastChapter
@@ -181,8 +206,14 @@ static BOOL sg_lyricsOff;
 static NSArray<NSArray<NSString *> *> *spotifyRows(void) {
     if (is(@"podcast")) return @[@[@"text.badge.plus", @"Add to queue", @"11"], @[@"square.stack", @"Go to show", @"40"], @[@"square.and.arrow.up", @"Share", @"9"]];
     NSMutableArray *rows = [@[@[@"plus.circle", @"Add to playlist", @"19"], @[@"text.badge.plus", @"Add to queue", @"11"],
-                              @[@"square.and.arrow.up", @"Share", @"9"], @[@"square.stack", @"Go to album", @"1"],
+                              @[@"square.and.arrow.up", @"Share", @"9"], @[@"dot.radiowaves.left.and.right", @"Go to radio", @"10"],
                               @[@"quote.bubble", @"Lyrics", @"30"]] mutableCopy];
+    // Spotify's words for its two rows are another language's here, and one artist's row another's than several artists': the
+    // mod may know them by their numbers alone (36 and 38 on 9.1.90 and 9.2.10).
+    if (!is(@"gotonone")) {
+        [rows addObject:@[@"square.stack", @"Zum Album", @"36"]];
+        [rows addObject:@[@"music.mic", is(@"gotoartists") ? @"Zu den Künstlern" : @"Zum Künstler", @"38"]];
+    }
     if (is(@"lyrics")) [rows insertObject:sg_lyricsOff ? @[@"quote.bubble", @"Lyrics • Off", @"28"] : @[@"quote.bubble", @"Lyrics • On", @"29"] atIndex:0];
     for (int i = 0; i < 9; i++) [rows addObject:@[@"circle", [NSString stringWithFormat:@"Row %d", i + 1], [NSString stringWithFormat:@"%d", 60 + i]]];
     // The DJ's Voice language: a row the mod does not know opens a page (item 0, as on the phone).
@@ -357,6 +388,7 @@ static BOOL songRun(void) { return is(@"song") || is(@"songquick") || is(@"songn
         UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 100, 56)];
         SGHarnessSortRow *sort = [[SGHarnessSortRow alloc] initWithFrame:header.bounds];
         sort.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        sort.selected = YES;
         [header addSubview:sort];
         self.table.tableHeaderView = header;
     }
@@ -419,6 +451,15 @@ static BOOL songRun(void) { return is(@"song") || is(@"songquick") || is(@"songn
         page.title = @"Share page";
         page.view.backgroundColor = UIColor.darkGrayColor;
         [navigation pushViewController:page animated:YES];
+        return;
+    }
+    if ([row.title isEqualToString:@"Zu den Künstlern"]) {
+        after(0.3, ^{
+            SGHarnessOptionsPage *page = [SGHarnessOptionsPage new];
+            page.heading = @"Künstler";
+            page.options = @[@"First artist", @"Second artist"];
+            [navigation pushViewController:page animated:YES];
+        });
         return;
     }
     if ([row.title isEqualToString:@"Voice language"] || ([row.title isEqualToString:@"Sleep timer"] && !is(@"sleeppresent") && !(is(@"sleepwrapped") || is(@"sleepback")))) {
@@ -510,6 +551,20 @@ static BOOL menuShowsAll(NSArray<NSString *> *titles) {
     return YES;
 }
 
+// Where the label reading exactly `title` stands in the open menu, or -1.
+static CGFloat menuRowY(NSString *title) {
+    __block CGFloat y = -1;
+    void (^walk)(UIView *);
+    __block __weak void (^weakWalk)(UIView *);
+    weakWalk = walk = ^(UIView *view) {
+        if ([view isKindOfClass:UILabel.class] && [((UILabel *)view).text isEqualToString:title]) y = [view convertRect:view.bounds toView:nil].origin.y;
+        for (UIView *child in view.subviews) weakWalk(child);
+    };
+    UIView *menu = openMenu();
+    if (menu) walk(menu);
+    return y;
+}
+
 static BOOL menuShowsAny(NSArray<NSString *> *titles) {
     for (NSString *title in titles) if (menuShows(title)) return YES;
     return NO;
@@ -536,7 +591,101 @@ static void pick(NSString *title) {
     if (menu && element) ((void (*)(id, SEL, id))objc_msgSend)(menu, NSSelectorFromString(@"_handleSelectionForElement:"), element);
 }
 
+// A song in a playlist with both buttons hidden, nothing on and nothing refused.
+static void freshModes(void) {
+    sg_modes = [SGHarnessModes new];
+    sg_modes.URI = @"spotify:track:harness";
+    sg_modes.contextURI = @"spotify:playlist:harness";
+    sg_modes.told = [NSMutableArray array];
+    sg_modes.disallowTogglingShuffleReasons = sg_modes.disallowTogglingRepeatContextReasons = sg_modes.disallowTogglingRepeatTrackReasons = [NSSet set];
+    [NSUserDefaults.standardUserDefaults setBool:YES forKey:SGRKeyPlayerHideShuffle];
+    [NSUserDefaults.standardUserDefaults setBool:YES forKey:SGRKeyPlayerHideRepeat];
+}
+
+// The menu's Shuffle and Repeat rows as one line: each one's subtitle, then what Repeat's submenu has, the checked row in
+// brackets and a dimmed one after a minus. "-" stands for a row that is not there.
+static NSString *modesShown(void) {
+    UIAction *shuffle = (UIAction *)sg_elements[@"Shuffle"];
+    UIMenu *repeat = (UIMenu *)sg_elements[@"Repeat"];
+    NSMutableArray<NSString *> *rows = [NSMutableArray array];
+    for (UIAction *row in repeat.children) {
+        NSString *title = row.state == UIMenuElementStateOn ? [NSString stringWithFormat:@"[%@]", row.title] : row.title;
+        [rows addObject:row.attributes & UIMenuElementAttributesDisabled ? [@"-" stringByAppendingString:title] : title];
+    }
+    return [NSString stringWithFormat:@"%@ | %@%@", shuffle ? shuffle.subtitle : @"-", repeat ? repeat.subtitle : @"-",
+            repeat ? [NSString stringWithFormat:@": %@", [rows componentsJoinedByString:@", "]] : @""];
+}
+
 @implementation SGHarnessPlayer
+
+// Each case: what it is, how the player stands, what the menu must say, the row to pick (or none) and what Spotify is told.
+- (void)runModes:(dispatch_block_t)finish {
+    NSSet *no = [NSSet setWithObject:@"mft_disallow"];
+    void (^nothing)(void) = ^{};
+    void (^repeatsSong)(void) = ^{ [sg_modes setRepeatingContext:YES]; [sg_modes setRepeatingTrack:YES]; };
+    NSString *all = @"Off | Off: [Off], Playlist or Album, This Song";
+    NSArray<NSArray *> *cases = @[
+        @[@"both hidden, both off", nothing, all, @"Shuffle", @"shuffle on"],
+        @[@"shuffle on", ^{ [sg_modes setShufflingContext:YES]; }, @"On | Off: [Off], Playlist or Album, This Song", @"Shuffle", @"shuffle off"],
+        @[@"off to the playlist", nothing, all, @"Playlist or Album", @"context on"],
+        @[@"off to the song", nothing, all, @"This Song", @"context on, track on"],
+        @[@"playlist to the song", ^{ [sg_modes setRepeatingContext:YES]; }, @"Off | Playlist or Album: Off, [Playlist or Album], This Song", @"This Song", @"track on"],
+        @[@"song to the playlist", ^{ repeatsSong(); }, @"Off | This Song: Off, Playlist or Album, [This Song]", @"Playlist or Album", @"track off"],
+        @[@"song to off", ^{ repeatsSong(); }, @"Off | This Song: Off, Playlist or Album, [This Song]", @"Repeat>Off", @"context off, track off"],
+        @[@"the row already checked", ^{ [sg_modes setRepeatingContext:YES]; }, @"Off | Playlist or Album: Off, [Playlist or Album], This Song", @"Playlist or Album", @""],
+        @[@"shuffle's button shown", ^{ [NSUserDefaults.standardUserDefaults setBool:NO forKey:SGRKeyPlayerHideShuffle]; }, @"- | Off: [Off], Playlist or Album, This Song"],
+        @[@"repeat's button shown", ^{ [NSUserDefaults.standardUserDefaults setBool:NO forKey:SGRKeyPlayerHideRepeat]; }, @"Off | -"],
+        @[@"Spotify refuses shuffle", ^{ sg_modes.disallowTogglingShuffleReasons = no; }, @"- | Off: [Off], Playlist or Album, This Song"],
+        @[@"Spotify refuses repeat", ^{ sg_modes.disallowTogglingRepeatContextReasons = sg_modes.disallowTogglingRepeatTrackReasons = no; }, @"Off | -"],
+        @[@"only the song's repeat refused", ^{ sg_modes.disallowTogglingRepeatTrackReasons = no; }, @"Off | Off: [Off], Playlist or Album", @"Playlist or Album", @"context on"],
+        @[@"only the playlist's repeat refused", ^{ sg_modes.disallowTogglingRepeatContextReasons = no; }, @"Off | Off: [Off], This Song", @"This Song", @"track on"],
+        @[@"the song repeats, the playlist's refused", ^{ repeatsSong(); sg_modes.disallowTogglingRepeatContextReasons = no; },
+          @"Off | This Song: Playlist or Album, [This Song]", @"Playlist or Album", @"track off"],
+        @[@"an episode", ^{ sg_modes.URI = @"spotify:episode:harness"; }, @"- | -"],
+        @[@"an ad", ^{ sg_modes.URI = @"spotify:ad:harness"; }, @"- | -"],
+        @[@"a file of the listener's own", ^{ sg_modes.URI = @"spotify:local:a:b:c:10"; }, all],
+        @[@"Vitrine DJ", ^{ sg_modes.contextURI = [SGDJMark stringByAppendingString:@"1"]; }, @"- | -"],
+        @[@"Spotify's DJ", ^{ sg_modesDJ = YES; }, @"- | -"],
+    ];
+    [self.front.contextMenuInteraction dismissMenu];
+    [self closeMenuThen:^{ [self runModes:cases at:0 then:finish]; }];
+}
+
+- (void)runModes:(NSArray<NSArray *> *)cases at:(NSUInteger)i then:(dispatch_block_t)finish {
+    if (i == cases.count) {
+        finish();
+        return;
+    }
+    NSArray *one = cases[i];
+    sg_modesDJ = NO;
+    freshModes();
+    ((void (^)(void))one[1])();
+    [sg_modes.told removeAllObjects];
+    if (sg_modesDJ) SGRDJPlayerMenuWatch(self.more);
+    else SGRPlayerMenuWatch(self.more);
+    [sg_elements removeAllObjects];
+    [self tap:^(CFTimeInterval took) {
+        NSString *shown = modesShown();
+        check(openMenu() && [shown isEqualToString:one[2]], [NSString stringWithFormat:@"%@: %@", one[0], shown]);
+        // On screen too, in their place: Sleep Timer, Shuffle, Repeat, Customize Player, without those that are left out.
+        NSMutableArray<NSNumber *> *places = [NSMutableArray array];
+        for (NSString *title in @[@"Sleep Timer", @"Shuffle", @"Repeat", @"Customize Player"]) if (sg_elements[title]) [places addObject:@(menuRowY(title))];
+        check([places.firstObject doubleValue] > 0 && [places isEqual:[places sortedArrayUsingSelector:@selector(compare:)]] &&
+              menuShows(@"Shuffle") == (sg_elements[@"Shuffle"] != nil) && menuShows(@"Repeat") == (sg_elements[@"Repeat"] != nil),
+              [NSString stringWithFormat:@"%@: the open menu has them after Sleep Timer", one[0]]);
+        if (one.count > 3) {
+            // "Repeat>Off" is Repeat's own Off: Sleep Timer and others have rows of that name.
+            NSArray<NSString *> *path = [one[3] componentsSeparatedByString:@">"];
+            UIMenuElement *row = sg_elements[path.lastObject];
+            for (UIAction *child in ((UIMenu *)sg_elements[@"Repeat"]).children) if (![one[3] isEqual:@"Shuffle"] && [child.title isEqualToString:path.lastObject]) row = child;
+            if ([row isKindOfClass:UIAction.class]) [(UIAction *)row performWithSender:nil target:nil];
+            NSString *told = [sg_modes.told componentsJoinedByString:@", "];
+            check(row && [told isEqualToString:one[4]], [NSString stringWithFormat:@"%@: a pick of %@ tells Spotify \"%@\"", one[0], path.lastObject, told]);
+        }
+        [self.front.contextMenuInteraction dismissMenu];
+        waitFor(^BOOL { return self.sheetGone && !openMenu(); }, 4, ^{ after(0.7, ^{ [self runModes:cases at:i + 1 then:finish]; }); });
+    }];
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -562,7 +711,8 @@ static void pick(NSString *title) {
 // As PlayerHeader.x does on every layout.
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    SGRPlayerMenuWatch(self.more);
+    if (sg_modesDJ) SGRDJPlayerMenuWatch(self.more);
+    else SGRPlayerMenuWatch(self.more);
 }
 
 - (UIButton *)headerButton:(NSString *)symbol at:(CGFloat)x identifier:(NSString *)identifier label:(NSString *)label {
@@ -630,8 +780,8 @@ static void pick(NSString *title) {
     for (int i = 0; i < 5; i++) after(0.12 * i, ^{ SGHarnessTap(self.view.window, [self.songs[0] convertPoint:CGPointMake(24, 24) toView:nil]); });
     after(0.12 * 4 + 1.5, ^{
         check(openMenu() != nil, @"the last of three quick menus is up");
-        pick(@"Go to album");
-        [self gone:@"picked Go to album in it" selected:@"Go to album" from:CACurrentMediaTime() finish:finish];
+        pick(@"Go to radio");
+        [self gone:@"picked Go to radio in it" selected:@"Go to radio" from:CACurrentMediaTime() finish:finish];
     });
 }
 
@@ -700,7 +850,7 @@ static void pick(NSString *title) {
     [self touch:two];
     waitFor(^BOOL { return openMenu() != nil; }, 3, ^{
         after(0.5, ^{
-            check(menuShows(@"Go to album"), @"the first menu opens with Spotify's rows");
+            check(menuShows(@"Go to radio"), @"the first menu opens with Spotify's rows");
             check(sg_spotifyTaps == 1 && self.song == 1, [NSString stringWithFormat:@"Spotify was asked for one sheet, the first song's (%lu, song %ld)", (unsigned long)sg_spotifyTaps, (long)self.song]);
             check([self lit:0] && ![self lit:1], @"its row is lit, the other is not");
             check(self.sheet && !self.sheetShown, @"Spotify's sheet is there, unseen");
@@ -711,14 +861,14 @@ static void pick(NSString *title) {
                 [self touch:two];
                 waitFor(^BOOL { return openMenu() != nil; }, 3, ^{
                     CFTimeInterval took = CACurrentMediaTime() - tapped;
-                    check(openMenu() && took < 0.5 && menuShows(@"Go to album"), [NSString stringWithFormat:@"the next song's menu is up %.0f ms after the touch, with the rows of the one before", took * 1000]);
+                    check(openMenu() && took < 0.5 && menuShows(@"Go to radio"), [NSString stringWithFormat:@"the next song's menu is up %.0f ms after the touch, with the rows of the one before", took * 1000]);
                     check([self lit:1] && ![self lit:0], @"the second row is lit");
                     after(0.6, ^{
-                        pick(@"Go to album");
+                        pick(@"Go to radio");
                         after(0.5, ^{
                             check(!sg_selected, @"a pick waits for the song's own rows");
                             [self.mockSheet giveRows];
-                            [self gone:@"picked Go to album" selected:@"Go to album" from:CACurrentMediaTime() finish:^{
+                            [self gone:@"picked Go to radio" selected:@"Go to radio" from:CACurrentMediaTime() finish:^{
                                 check(self.song == 2, @"and it was the second song's");
                                 check(![self lit:1], @"its row is no longer lit");
                                 finish();
@@ -852,9 +1002,9 @@ static NSArray<NSString *> *quickTitles(void) {
         NSLog(@"[harness] done");
         exit(0);
     };
-    sg_rowsHeld = is(@"loading") || is(@"quick") || is(@"quicklate") || is(@"podcast") || is(@"stored") || is(@"songnever");
+    sg_rowsHeld = is(@"loading") || is(@"quick") || is(@"quicklate") || is(@"podcast") || is(@"stored") || is(@"songnever") || is(@"gotoold") || is(@"goto") || is(@"gotoartist") || is(@"gotonone");
     sg_rowsNever = is(@"quicklate") || is(@"songnever");
-    sg_rowsAfter = is(@"quick") ? 1.2 : is(@"loading") || is(@"podcast") ? 1.5 : 0;
+    sg_rowsAfter = is(@"quick") ? 1.2 : is(@"gotoold") ? 2.5 : is(@"loading") || is(@"podcast") || is(@"goto") || is(@"gotoartist") || is(@"gotonone") ? 1.5 : 0;
 
     if (songRun()) {
         [self runSongs:finish];
@@ -926,7 +1076,7 @@ static NSArray<NSString *> *quickTitles(void) {
         check(self.front.userInteractionEnabled, @"the mod's ⋯ takes touches");
         check(menuShowsAll(@[@"Speed, Pitch & Reverb", @"Sleep Timer", @"Customize Player", @"More"]), @"the player's own items and More are in it");
         check(menuShowsAll(quickTitles()), @"the quick row has Share, Add to Playlist and Add to Queue");
-        check(!menuShowsAny(@[@"Go to album", @"Lyrics", @"Sleep timer"]), @"Spotify's other rows are not at the top level");
+        check(!menuShowsAny(@[@"Go to radio", @"Lyrics", @"Sleep timer"]), @"Spotify's other rows are not at the top level");
         // Spotify's sheet is asked for once the menu is up, into the mod's window, under the app's.
         waitFor(^BOOL { return self.sheetWindow != nil; }, 2, ^{
             check(sg_spotifyTaps == 1, [NSString stringWithFormat:@"Spotify's ⋯ action ran once, from code (%lu)", (unsigned long)sg_spotifyTaps]);
@@ -954,18 +1104,85 @@ static NSArray<NSString *> *quickTitles(void) {
     if ([run isEqualToString:@"rows"] || [run isEqualToString:@"sort"] || [run isEqualToString:@"wrapped"] || [run isEqualToString:@"popover"]) {
         after(0.3, ^{
             pick(@"More");
-            waitFor(^BOOL { return menuShows(@"Go to album"); }, 3, ^{
-                check(menuShowsAll(@[@"Go to album", @"Lyrics", @"Sleep timer"]), @"More holds the rest of Spotify's rows, Sleep timer below the sheet's fold too");
+            waitFor(^BOOL { return menuShows(@"Go to radio"); }, 3, ^{
+                check(menuShowsAll(@[@"Go to radio", @"Lyrics", @"Sleep timer"]), @"More holds the rest of Spotify's rows, Sleep timer below the sheet's fold too");
                 check(!menuShowsAny(@[@"Add to playlist", @"Add to queue"]), @"More leaves out the rows the quick row has");
                 check(!sg_elements[@"Karaoke"], @"no Karaoke where it cannot run");
                 check(!sg_elements[@"Lyrics Line"] || !menuShows(@"Lyrics Line"), @"a sheet with no switch for lyrics has no Lyrics Line");
-                if ([run isEqualToString:@"sort"]) check(menuShows(@"Sort"), @"the mod's row in the sheet's header is in More");
+                if ([run isEqualToString:@"sort"]) {
+                    check(menuShows(@"Sort"), @"the mod's row in the sheet's header is in More");
+                    UIAction *sort = (UIAction *)sg_elements[@"Sort"], *radio = (UIAction *)sg_elements[@"Go to radio"];
+                    check(sort.state == UIMenuElementStateOn && radio.state == UIMenuElementStateOff, @"it is checked, as its control is selected, and Spotify's row is not");
+                }
                 after(0.3, ^{
-                    NSString *title = [run isEqualToString:@"sort"] ? @"Sort" : @"Go to album";
+                    NSString *title = [run isEqualToString:@"sort"] ? @"Sort" : @"Go to radio";
                     pick(title);
                     [self gone:[@"picked " stringByAppendingString:title] selected:title from:CACurrentMediaTime() finish:finish];
                 });
             });
+        });
+        return;
+    }
+    if ([run isEqualToString:@"goto"] || [run isEqualToString:@"gotoartist"]) {
+        // The two rows stand in the menu itself, and not a second time under More.
+        NSString *title = [run isEqualToString:@"goto"] ? @"Go to Album" : @"Go to Artist", *spotify = [run isEqualToString:@"goto"] ? @"Zum Album" : @"Zum Künstler";
+        check(menuShowsAll(@[@"Go to Album", @"Go to Artist"]), @"the first menu of a song has both before Spotify's rows are in");
+        after(2.5, ^{
+            check(menuShowsAll(@[@"Go to Album", @"Go to Artist"]), @"it has both with the rows in");
+            pick(@"More");
+            waitFor(^BOOL { return menuShows(@"Go to radio"); }, 3, ^{
+                check(!menuShowsAny(@[@"Zum Album", @"Zum Künstler"]), @"More leaves them out");
+                pick(title);
+                [self gone:[@"picked " stringByAppendingString:title] selected:spotify from:CACurrentMediaTime() finish:finish];
+            });
+        });
+        return;
+    }
+    if ([run isEqualToString:@"gotoold"]) {
+        // The rows stored by an earlier version of the mod still hold the two.
+        pick(@"More");
+        waitFor(^BOOL { return menuShows(@"Row 1"); }, 3, ^{
+            check(menuShows(@"Row 1") && !menuShowsAny(@[@"Zum Album", @"Zum Künstler"]), @"More's stored rows leave them out");
+            pick(@"Go to Album");
+            [self gone:@"picked Go to Album" selected:@"Zum Album" from:CACurrentMediaTime() finish:finish];
+        });
+        return;
+    }
+    if ([run isEqualToString:@"gotonone"]) {
+        // A song whose sheet has neither row, which the menu learns only once the rows are in.
+        check(menuShowsAll(@[@"Go to Album", @"Go to Artist"]), @"both are there before Spotify's rows are in");
+        waitFor(^BOOL { return !menuShowsAny(@[@"Go to Album", @"Go to Artist"]); }, 3, ^{
+            check(!menuShowsAny(@[@"Go to Album", @"Go to Artist"]), @"a sheet without the two rows takes them out of the open menu");
+            check(menuShowsAll(quickTitles()), @"and leaves the rest");
+            [self.front.contextMenuInteraction dismissMenu];
+            waitFor(^BOOL { return self.sheetGone && !openMenu(); }, 3, ^{
+                after(1, ^{
+                    [self tap:^(CFTimeInterval took) {
+                        check(openMenu() && !menuShowsAny(@[@"Go to Album", @"Go to Artist"]), @"the next menu does not have them");
+                        [self.front.contextMenuInteraction dismissMenu];
+                        after(1, finish);
+                    }];
+                });
+            });
+        });
+        return;
+    }
+    if ([run isEqualToString:@"gotoartists"]) {
+        // Several artists: Spotify's row opens a page of them, which comes up as a menu; the next menu's row is an action again,
+        // not a submenu of the artists before.
+        pick(@"Go to Artist");
+        waitFor(^BOOL { return menuShows(@"Second artist"); }, 5, ^{
+            check(menuShowsAll(@[@"First artist", @"Second artist"]), @"the artists are a menu of their own");
+            pick(@"Second artist");
+            [self gone:@"picked the second artist" selected:@"Second artist" from:CACurrentMediaTime() finish:^{
+                after(1, ^{
+                    [self tap:^(CFTimeInterval took) {
+                        check(menuShows(@"Go to Artist") && [sg_elements[@"Go to Artist"] isKindOfClass:UIAction.class] && !menuShows(@"Zu den Künstlern"), @"the next menu's row is an action, not the artists before");
+                        [self.front.contextMenuInteraction dismissMenu];
+                        after(1, finish);
+                    }];
+                });
+            }];
         });
         return;
     }
@@ -974,7 +1191,7 @@ static NSArray<NSString *> *quickTitles(void) {
         waitFor(^BOOL { return menuShows(@"Lyrics Line"); }, 3, ^{
             check(menuShows(@"Lyrics Line"), @"Lyrics Line came into the open menu with the sheet's rows");
             pick(@"More");
-            waitFor(^BOOL { return menuShows(@"Go to album"); }, 3, ^{
+            waitFor(^BOOL { return menuShows(@"Go to radio"); }, 3, ^{
                 check(!menuShows(@"Lyrics • On"), @"More leaves Spotify's row for it out");
                 [self.front.contextMenuInteraction dismissMenu];
                 waitFor(^BOOL { return self.sheetGone && !openMenu(); }, 3, ^{
@@ -1001,19 +1218,19 @@ static NSArray<NSString *> *quickTitles(void) {
         return;
     }
     if ([run isEqualToString:@"karaoke"]) {
-        // The mod's own switch: a pick turns it, and the next menu says so.
+        // The mod's own row opens Karaoke's panel, whose switch it is; the next menu says what Karaoke is doing.
         check(menuShows(@"Karaoke") && [((UIAction *)sg_elements[@"Karaoke"]).subtitle isEqualToString:@"Off"], @"Karaoke is in the menu, Off");
         pick(@"Karaoke");
         [self gone:@"picked Karaoke" selected:nil from:CACurrentMediaTime() finish:^{
-            check(sg_singOn, @"the pick turned Karaoke on");
+            check(sg_karaokePanels == 1 && !sg_singOn, @"the pick opened the panel and switched nothing");
+            sg_singOn = YES;
             after(1, ^{
                 [self tap:^(CFTimeInterval took) {
                     check(menuShows(@"Karaoke") && [((UIAction *)sg_elements[@"Karaoke"]).subtitle isEqualToString:@"On"], @"the next menu says On");
                     after(1, ^{
                         pick(@"Karaoke");
                         [self gone:@"picked Karaoke again" selected:nil from:CACurrentMediaTime() finish:^{
-                            check(!sg_singOn, @"the second pick turned it off");
-                            sg_singOn = YES;
+                            check(sg_karaokePanels == 2 && sg_singOn, @"the second pick opened it again, Karaoke still on");
                             sg_singState = SGSingStateBehind;
                             after(1, ^{
                                 [self tap:^(CFTimeInterval again) {
@@ -1028,16 +1245,20 @@ static NSArray<NSString *> *quickTitles(void) {
         }];
         return;
     }
+    if ([run isEqualToString:@"modes"]) {
+        [self runModes:finish];
+        return;
+    }
     if ([run isEqualToString:@"loading"]) {
         // The first menu ever: More shows the system's loading row until the rows come, 1.5 s after the sheet.
         pick(@"More");
         after(0.3, ^{
-            check(openMenu() && !menuShows(@"Go to album"), @"More has no rows before the sheet has them");
-            waitFor(^BOOL { return menuShows(@"Go to album"); }, 4, ^{
-                check(menuShows(@"Go to album"), @"Spotify's rows came into the open More");
+            check(openMenu() && !menuShows(@"Go to radio"), @"More has no rows before the sheet has them");
+            waitFor(^BOOL { return menuShows(@"Go to radio"); }, 4, ^{
+                check(menuShows(@"Go to radio"), @"Spotify's rows came into the open More");
                 after(0.3, ^{
-                    pick(@"Go to album");
-                    [self gone:@"picked Go to album" selected:@"Go to album" from:CACurrentMediaTime() finish:finish];
+                    pick(@"Go to radio");
+                    [self gone:@"picked Go to radio" selected:@"Go to radio" from:CACurrentMediaTime() finish:finish];
                 });
             });
         });
@@ -1048,9 +1269,9 @@ static NSArray<NSString *> *quickTitles(void) {
         // waits for the live ones.
         pick(@"More");
         after(0.6, ^{
-            check(!menuShows(@"Go to album"), @"the first menu has no stored rows: More waits for the live ones");
+            check(!menuShows(@"Go to radio"), @"the first menu has no stored rows: More waits for the live ones");
             [self.mockSheet giveRows];
-            waitFor(^BOOL { return menuShows(@"Go to album"); }, 3, ^{
+            waitFor(^BOOL { return menuShows(@"Go to radio"); }, 3, ^{
                 [self.front.contextMenuInteraction dismissMenu];
                 waitFor(^BOOL { return self.sheetGone && !openMenu(); }, 3, ^{
                     check(self.sheetGone, @"the first menu closed with no pick took its sheet with it");
@@ -1059,13 +1280,13 @@ static NSArray<NSString *> *quickTitles(void) {
                             check(took >= 0 && took < 0.5, [NSString stringWithFormat:@"the second menu is on screen %.0f ms after the tap", took * 1000]);
                             pick(@"More");
                             after(0.15, ^{
-                                check(menuShowsAll(@[@"Go to album", @"Sleep timer"]), @"More shows the stored rows at once, the live ones not in yet");
+                                check(menuShowsAll(@[@"Go to radio", @"Sleep timer"]), @"More shows the stored rows at once, the live ones not in yet");
                                 check(!self.mockSheet.loaded, @"(the live rows are not in)");
-                                pick(@"Go to album");
+                                pick(@"Go to radio");
                                 after(0.8, ^{
-                                    check(!self.sheetGone && ![sg_selected isEqualToString:@"Go to album"], @"the pick waits for the live rows");
+                                    check(!self.sheetGone && ![sg_selected isEqualToString:@"Go to radio"], @"the pick waits for the live rows");
                                     [self.mockSheet giveRows];
-                                    [self gone:@"picked Go to album from the stored rows" selected:@"Go to album" from:CACurrentMediaTime() finish:finish];
+                                    [self gone:@"picked Go to radio from the stored rows" selected:@"Go to radio" from:CACurrentMediaTime() finish:finish];
                                 });
                             });
                         }];
@@ -1151,8 +1372,8 @@ static NSArray<NSString *> *quickTitles(void) {
         // row's page, so it stays up, and a third touch opens one too.
         after(0.3, ^{
             pick(@"More");
-            waitFor(^BOOL { return menuShows(@"Go to album"); }, 3, ^{
-                pick(@"Go to album");
+            waitFor(^BOOL { return menuShows(@"Go to radio"); }, 3, ^{
+                pick(@"Go to radio");
                 after(0.7, ^{
                     [self tap:^(CFTimeInterval took) {
                         check(took >= 0, @"a touch right after the pick opens the menu");
@@ -1366,6 +1587,10 @@ __attribute__((constructor(101))) static void sgr_harnessDefaults(void) {
         if ([key hasPrefix:@"spotifyglass.redesign.player.menu"]) {
             [defaults removeObjectForKey:key];
         }
+    }
+    if (is(@"gotoold")) {
+        [defaults setObject:@[@[@{@"title": @"Zum Album", @"enabled": @YES, @"identifier": @"36"}, @{@"title": @"Zum Künstler", @"enabled": @YES, @"identifier": @"38"},
+                                @{@"title": @"Row 1", @"enabled": @YES, @"identifier": @"60"}]] forKey:@"spotifyglass.redesign.player.menuRows.track"];
     }
     sg_elements = [NSMutableDictionary dictionary];
     Method make = class_getClassMethod(UIAction.class, @selector(actionWithTitle:image:identifier:handler:));

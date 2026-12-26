@@ -210,6 +210,14 @@ static void animateGroupReturn(CALayer *layer, NSString *keyPath, CGFloat from, 
     [layer addAnimation:animation forKey:[@"SGRGlassGroup." stringByAppendingString:keyPath]];
 }
 
+id SGRMenuStyle(id style, UIView *view) {
+    SEL make = NSSelectorFromString(@"defaultStyle"), follow = NSSelectorFromString(@"set_parentTraitEnvironmentForUserInterfaceStyle:");
+    Class menuStyle = NSClassFromString(@"_UIContextMenuStyle");
+    if (!style && [menuStyle respondsToSelector:make]) style = ((id (*)(id, SEL))objc_msgSend)(menuStyle, make);
+    if ([style respondsToSelector:follow]) ((void (*)(id, SEL, id))objc_msgSend)(style, follow, view);
+    return style;
+}
+
 void SGRGlassGroupMenuTransition(UIView *source, BOOL opening, id<UIContextMenuInteractionAnimating> animator, BOOL animated) {
     SGRGlassGroup *group = glassGroupForSource(source);
     UIView *holder = group.holder;
@@ -275,7 +283,7 @@ void SGRGlassGroupMenuTransition(UIView *source, BOOL opening, id<UIContextMenuI
     } else changes();
 }
 
-UIView *SGRGlassGroupPill(UIView *host, NSArray<UIView *> *controls, const void *key, CGFloat height, CGFloat pad) {
+UIView *SGRGlassGroupPill(UIView *host, NSArray<UIView *> *controls, const void *key, CGFloat height, CGFloat left, CGFloat right) {
     if (!host || !key) return nil;
     UIView *holder = objc_getAssociatedObject(host, key);
     SGRGlassGroup *group = objc_getAssociatedObject(holder, &kGlassGroupKey);
@@ -316,7 +324,7 @@ UIView *SGRGlassGroupPill(UIView *host, NSArray<UIView *> *controls, const void 
     if (holder.superview != host) [host insertSubview:holder atIndex:0];
     else if (host.subviews.firstObject != holder) [host sendSubviewToBack:holder];
     holder.hidden = NO;
-    CGRect frame = CGRectMake(round(minX - pad), round(midY - height / 2), round(maxX - minX + 2 * pad), height);
+    CGRect frame = CGRectMake(round(minX - left), round(midY - height / 2), round(maxX - minX + left + right), height);
     if (!CGRectEqualToRect(holder.frame, frame)) holder.frame = frame;
     return SGRGlassGroupPillInside(holder, grouped, key, frame.size);
 }

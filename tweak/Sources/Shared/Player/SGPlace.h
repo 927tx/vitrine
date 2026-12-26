@@ -20,3 +20,8 @@
 // Plays `place`. NO when the player is not there yet or this Spotify has no such command; YES says the command was sent,
 // and what plays then comes with the player's state (PlayerState.h).
 BOOL SGPlayPlace(SGPlace *place);
+// Starts `context`, the spotify: address of an album, an artist or a playlist, from its beginning. NO as SGPlayPlace.
+BOOL SGPlayContext(NSString *context);
+// Plays one song by its spotify: address, as a context of that song alone: with Repeat on it plays over and over, and otherwise
+// what follows it is Spotify's to choose. NO as SGPlayPlace.
+BOOL SGPlaySong(NSString *song);

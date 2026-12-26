@@ -1553,8 +1553,8 @@ static UILabel *textLabel(NSString *title, UIFont *font, UIColor *color) {
     BOOL checkedAction = [element isKindOfClass:UIAction.class] && ((UIAction *)element).state == UIMenuElementStateOn;
     if (self.liveSourceRows || sortOption) {
         if (!enabled) press.accessibilityTraits |= UIAccessibilityTraitNotEnabled;
-        if (checkedAction) press.accessibilityTraits |= UIAccessibilityTraitSelected;
     }
+    if (checkedAction) press.accessibilityTraits |= UIAccessibilityTraitSelected;
     press.accessibilityLabel = element.title;
     if ([element isKindOfClass:UIAction.class] &&
         [((UIAction *)element).identifier isEqualToString:@"Vitrine.Dropdown.DeferredStatus"])
@@ -3041,6 +3041,7 @@ static UIImage *dropdownRenderAnchor(UIView *view) {
     }
     if (self.usesHostedMorph && self.panels.count == 1 && [element isKindOfClass:UIAction.class] &&
         ([((UIAction *)element).identifier isEqualToString:SGRDropdownSpeedAction] ||
+         [((UIAction *)element).identifier isEqualToString:SGRDropdownKaraokeAction] ||
          [((UIAction *)element).identifier isEqualToString:SGRDropdownLyricsAction])) {
         // These owned actions synchronously request hosted content. Reuse the
         // presentation before its finish callback destroys the original glass.

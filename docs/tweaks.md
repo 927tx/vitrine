@@ -16,7 +16,8 @@
                                 (SGModRow.looks), a preview pinned over the rows), SGPageStyle (the system
                                 Settings look), SGRestartBar (the bar that counts what waits for a restart), SGGlowSwitch
                                 (and SGGlowRing, its rainbow, for other views; it goes round once as its page opens and as it is switched on),
-                                SGMarquee (a title that scrolls round as iOS's do when it is too long, for every layer: two turns, then it rests at its start; "…" in Low Power Mode)
+                                SGMarquee (a title that scrolls round as iOS's do when it is too long, for every layer: two turns, then it rests at its start; "…" in Low Power Mode),
+                                SGMotion.h (the switches that bring back motion a speed change took away)
     tweak/Sources/Shared/       what works the same with either look, see Layers below
     tweak/Sources/Native/       tweaks on Spotify's own screens, running only while Redesigned UI is off
     tweak/Sources/Redesigned/   the redesign, running only while Redesigned UI is on
@@ -683,9 +684,12 @@ Shared:
                   the effects and the reverb on with it. The block goes into Spotify's own context menu sheet
                   and is drawn from its own measures, not the Kit's, so it sits there under either look. Tested on the
                   Mac against harness/pitch/ and in the simulator against harness/speed/ and harness/menu/. Right under
-                  the block is a Karaoke switch, under either look, only while Karaoke can run on what plays (SGSingMenuOffered: its
+                  the block is a Karaoke switch with the vocals' level under it while it is on, under either look, only while Karaoke can run on what plays (SGSingMenuOffered: its
                   voice model is in, a song plays on this iPhone, not over AirPlay); in the redesign's ⋯ menu Karaoke is the row after
-                  Speed, Pitch & Reverb, On or Off under its name, or the Karaoke page's words where it is on and the song plays as it is, such as Too slow (PlayerMenu.m; harness/system-menu's `karaoke`). Under the
+                  Speed, Pitch & Reverb, On or Off under its name, or the Karaoke page's words where it is on and the song plays as it is, such as Too slow (PlayerMenu.m; harness/system-menu's `karaoke`).
+                  It opens a popover (KaraokePanel.m, harness/menu's `singpanel`) with the switch, the vocals' level and, with Instruments or Combined, the
+                  drums', the bass's and the rest's. A level moved off as recorded turns Karaoke on. Combined runs Instruments while those three are on
+                  screen and Karaoke is on (SGSingInstrumentsShown), but at As sung Karaoke rests all the same. What comes up that Karaoke cannot run on dims the levels and says why (SGSingRefusedText). Under the
                   redesign, with the player's background Fluid or Animated, a row under the block switches Animated
                   artwork at once, through functions the redesign's PlayerMotion.x defines. The redesign shows that
                   sheet as the system menu (Redesigned/ContextMenu), whose own items stand in for the block, so the
@@ -976,8 +980,8 @@ Shared:
                   model as both copies with `ane`, as the CPU's alone with `cpu`), the download against its download/
                   (`update` for the old model kept until it, `dev` for the dev folder), the pages in the simulator against harness/stage-page/
     Haptics/      Vibrations (Haptics.h lists its files): a tap of UIKit's feedback generators for the player's and the now
-                  playing bar's controls, the scrubber's tenths, chorus starts and ends, the ends of the redesigned player's volume slider
-                  (Redesigned/Player/PlayerVolume.m), the redesign's landscape player's play, previous, next and progress bar,
+                  playing bar's controls, the scrubber's tenths, chorus starts and ends, the same grab, tenths, ends and release on the
+                  redesigned player's volume slider under a finger, with one heavy tap of its own at full volume (Redesigned/Player/PlayerVolume.m), the redesign's landscape player's play, previous, next and progress bar,
                   which carry no identifier of Spotify's and play their own (PlayerLandscape.x, PlayerScrubber.m), cover swipes, gestures and the lyrics page's tap to
                   seek, at the strength set for them (ControlHaptics.x, SGFeedback.m), with a light one as a
                   finger opens another tab or taps the open one to go to the top of its list (TabHaptics.m); and Music Haptics, Core Haptics
@@ -1069,6 +1073,10 @@ Shared:
                   that day: SGStats.m adds up the period ending on each of the 7 to 13 days in one pass over the plays, off the main
                   thread (100,000 plays in 0.1 to 0.2 s on a Mac), and the page keeps the result until a play comes in or ten minutes
                   passed. With too little history to compare, a row says the day the chart starts. All time has no arrows.
+                  Recently played on that page lists every play in the log, the newest first, day by day (SGRecentPage.m; the idea is
+                  michaelmelita1's). A tap plays the song (SGPlaySong, Player/SGPlace.m). Spotify is asked for the covers of the rows on
+                  screen only, in one request at a time and never while the list coasts. A play of the basic export has no address: it takes
+                  that of the same song elsewhere in the log, and without one a tap says to search for it.
                   Plays from other devices, off until switched on (OtherDevices.m, SGOtherPlays.m): the list of recent plays that
                   Spotify's Recents page shows (GET playlist/v2/list/recents/page) is asked for as the page opens, at most once an hour, and
                   kept in Vitrine/OtherDevices.tsv, never in the log. An entry is a song and the moment the next one began; it names no
@@ -1223,7 +1231,15 @@ Redesigned:
                   minimized as soon as the app turns, whatever the tab bar switches say, so the bar and the card take one
                   row. A scroll up does not open it there. A tap on its circle, another tab or the search field does, and the
                   next scroll down minimizes it again (made for iOS 26's bar; the capsule bar below iOS 26 was not checked on its side). Spotify's container is no
-                  UITabBarController, so UIKit's tabBarMinimizeBehavior and bottomAccessory cannot do it.
+                  UITabBarController, so UIKit's tabBarMinimizeBehavior and bottomAccessory cannot do it. On Spotify 9.2.10 with
+                  iOS 27 they can: Apple's tab bar, a row of the same page, off unless set and read at launch, has Spotify make the
+                  controller it makes on an iPhone Duo (TabBarUIKit.x; one of Spotify's 20 questions "is this a Duo?" is
+                  answered yes, on the device, and the other 19 truly). UIKit then minimizes the bar, and an empty view as its
+                  bottomAccessory says where the card stands. The mod's scroll steps and its spring do not run.
+                  Each page is told its list (UIKit loses its own guess when a page above is closed), the accessory's own glass is
+                  clear, and its height is taken out of the pages' insets, where Spotify's room for the card already is. UIKit opens
+                  the bar again only at the top of a page or on a tap. Search field in the tab bar needs the mod's bar, so each of
+                  the two rows turns the other off. An iPhone Duo has this bar already and gets no row.
                   (A minimized bar comes back when an iPad's window is widened past compact, SGRExpandInWideWindow. The capsule
                   bar below iOS 26 asks on every pass which page is on screen and lights its tab, except under a finger, for a
                   moment after a tap and while Create's menu is up: lightOpenTab in TabBarLegacy.x.) The bars,
@@ -1269,6 +1285,10 @@ Redesigned:
                   anchored transition with Legacy Glass enabled. Both read Spotify's hidden sheet for row titles,
                   glyphs, enabled states and actions. The player's menu opens immediately and fills More from
                   cached rows until the sheet has loaded. Entity menus open after Spotify supplies their sheet.
+                  Share, Add to Playlist and Add to Queue stand at its top, and Go to Album and Go to Artist under them, not
+                  a second time under More (SGRMenuGoGroup). The last two are told by the item numbers of Spotify's rows
+                  alone, 36 and 38 on 9.1.90 and 9.2.10, and are left out for a track whose sheet lacks them (a local
+                  file). With several artists Spotify's row opens a page of them, which comes up as a menu.
                   From iOS 26 the ⋯ of a song or an episode in a list (albums, playlists, artists, shows, Search) opens the same
                   menu, and its row is lit while it is up, or its whole card where the row sits in one. The songs of a page have
                   the same rows, so the menu opens at the touch on those of the song before and takes its own 0.25 s later (9.2.10
@@ -1302,7 +1322,26 @@ Redesigned:
                   (PlayerDeviceName.m, off by default) writes the name of the headphones, speaker or other device under the
                   footer's device button, and under that of the Handheld and Deep water styles; the phone's own speaker has none,
                   and the landscape player always shows it. While a hidden one is on, a small disc
-                  on the footer's queue button and its VoiceOver value say so (PlayerFooter.x). A Free account gets it too: Spotify's Reinvented Free player mode, whose units none of
+                  on the footer's queue button and its VoiceOver value say so (PlayerFooter.x).
+                  A hidden one is in the ⋯ after Sleep Timer (PlayerMenu.m): Shuffle, and Repeat with its three states. It is
+                  left out where Spotify refuses the change (the reasons in SPTPlayerRestrictions, asked as the menu
+                  opens), for episodes and ads, and in Spotify's DJ and Vitrine DJ.
+                  The queue button shows the queue in the
+                  lyrics' place (PlayerQueue.m, on until switched off, spotifyglass.redesign.player.queue): what played, out of sight
+                  above, then what the listener queued, the rest of the album or playlist and autoplay's. A tap plays a song, the handle
+                  moves it inside its part, a swipe removes it, and Clear queue empties the listener's part. A held
+                  row opens the system's menu: Move to Top (of its part), Go to Album, Go to Artist, Share and Remove, and for a song that
+                  played Add to Queue in place of the first and the last. An episode has its show's name under its own and Go to Show
+                  for the album and the artist. A file on the phone has no page and no link. VoiceOver has the
+                  menu's actions, and Move up and Move down. Every edit goes through Shared/Player/SGQueueEdit.h, which fetches Spotify's queue again right before it writes
+                  and writes nothing when that no longer begins with the songs shown (harness/queue-edit). The view is made as it opens and
+                  let go as it closes. The switch at the end of the Autoplay heading (Shared/Player/Autoplay.h) is Spotify's own setting, the product
+                  state's `autoplay`, which belongs to the account: only a tap writes it, Spotify's method sends it, and the view hears of a change
+                  from Spotify's observer. While it is off, and until the list closes after it was, the heading stays without songs, and songs Spotify still has in its queue stay shown. It is
+                  gone while personalized recommendations are off (`user_access_personalized_recs`), as Spotify disables its own, and for an episode.
+                  An episode's transcript (Transcript_ReadAlongImpl.ReadAlongContentLayerCell, recorded on 9.1.90) is in the
+                  cover's place with no cover anywhere, so the thumbnail fades in where it stands. With Spotify's DJ or Vitrine DJ, in a Jam and in landscape the button opens Spotify's page.
+                  A Free account gets it too: Spotify's Reinvented Free player mode, whose units none of
                   the hooks reach, declines while the redesign runs, so the track falls to Spotify's other Free mode,
                   built from the units the redesign styles (PlayerFree.x, read from the binary, not yet seen on a Free
                   account). Animated artwork (PlayerMotion.x)
@@ -1319,7 +1358,13 @@ Redesigned:
                   Contrast), from 0.10 to 0.80, only where text is: a band under the header and from above the title
                   down; behind the lyrics it covers the whole clip, 0.15 darker (issue #101). A track that changes
                   while the player cannot be seen (no window, or the app not in front) takes the last clip away at
-                  once. Checked in the simulator against harness/player/ (`motion`). The Visualizer
+                  once. Checked in the simulator against harness/player/ (`motion`). Cover shape at Full width
+                  (spotifyglass.redesign.player.coverShape 2, iPhone only) gives a song without a clip its still cover the same way:
+                  edge to edge from the top to the title, cut at its sides, eased into the field, which goes on under it, and kept as
+                  one bitmap, so it adds no frame. It uses the 640 pixel picture the Kit has already read, fades away behind the lyrics
+                  and the queue, and does not shrink on a pause. An episode, an ad, a music video, the DJ speaking, a cover under
+                  300 pixels, a song with none and a player less than 1.6 times as tall as wide (an open iPhone Duo) keep the
+                  rounded card. Checked against harness/player/ (`fill`). The Visualizer
                   (PlayerVisualiser.m) draws two soft hills of the song's spectrum across the foot of the player, the kick
                   a mound in the middle (the two bands under 80 Hz are left out, and the kick's bands stand at least as
                   tall as the bands beside them, so the middle is never a notch), as light in the cover's flow colors
@@ -1362,12 +1407,14 @@ Redesigned:
                   upright (unless Landscape app is on; see Kit/ above). The cover or its clip is on the leading side from edge to edge and fades into the field
                   toward the controls (PlayerLandscapeCover.m, one gradient mask, no blur). In a right to
                   left language ⋯ and + are on the left of the title, as upright. Beside it are
-                  the title, the progress bar (PlayerScrubber.m), the controls and the volume, or the lyrics in their
+                  the title, the progress bar (PlayerScrubber.m), the controls and the volume (PlayerVolume.m, whose hidden
+                  MPVolumeView keeps iOS's volume indicator away only while a row is in sight), or the lyrics in their
                   place. It opens as the phone turns with the player open, or as the player opens on a phone already
                   on its side; not under a sheet, nor over Spotify's music video unless the lyrics are open, and on an
                   iPad, where Spotify turns by itself, only for the lyrics. Whether the lyrics are open is the
                   portrait player's state, and add, shuffle, repeat, Connect, the queue and the ⋯ fire Spotify's
-                  buttons there. A sheet of Spotify's turns the screen back, and so does its music video while the
+                  buttons there. So does a tap on the title or the artist: it fires the tap Spotify has on the upright one. A
+                  swipe across the two skips; the upright title takes no swipe. A sheet of Spotify's turns the screen back, and so does its music video while the
                   lyrics are closed; the screen returns once that has gone if the phone is still on its side. For
                   Sleep timer the ⋯ menu opens Spotify's sheet out of sight to read its rows, and that one turns
                   nothing (SGRSystemMenuHolds). A sheet the menu shows in its own window (Show Spotify Code) comes up
@@ -1386,13 +1433,21 @@ Redesigned:
                   whoever had that off has no player that turns. The layout is michaelmelita1's (PR 199). Checked
                   against harness/player/ (`landscape`)
     Theme/        player styles (PlayerSkin.h lists its files), iPhone only, picked on the Player page or in Customize Player, at once: Print, Record,
-                  Handheld and Deep water. Each is one opaque view in the player's list, over Spotify's own controls, which
+                  Handheld, Deep water, Classic Amp, Media 9 and Media 11. Each is one opaque view in the player's list, over Spotify's own controls, which
                   stay laid out under it and are fired from the style's buttons. It shows for songs and local files on an
                   upright iPhone; podcasts, ads, the AI DJ, a music video, iPad and the open lyrics keep the
                   Standard player. The landscape screen has one look in every style; the style waits under it, still. Each style's colors, type and measures are at the top of its own file (SkinPrint.m and so on),
                   in points of a 440 wide screen. Every drawing is made in code, once, off the main thread
-                  (SkinTextures.m). What moves is Core Animation at 15 to 30 frames a second, and stops when the song is paused,
-                  the player hidden, opening or closing, the phone hot, or with Low Power Mode or Reduce Motion. While a style shows, the
+                  (SkinTextures.m). The last three (SkinRetro.m is their shared base, SkinArt.m their drawing) are a late nineties pixel player and two
+                  Windows media players, each page drawn as one picture with touch areas over it, with shuffle and repeat, a
+                  maximized view (the two Windows ones) and menus that pick another style from the player. Classic Amp shows the quality
+                  Spotify reports (PlayerQuality.x), whatever the Streaming quality switch says. Media 9's View, Play and Tools
+                  are menus. Vitrine's mark on the title bars is Core/SGVitrineMark.m's. Their
+                  visualizations (SkinVis.m) are drawn from Spotify's sound (SGRSpectrum.h, the Visualizer's reader) on the
+                  GPU (Metal, its shaders compiled from the source in the file), 30 a second, and hold the last frame while paused or while the sound comes from another device; tap one for the next, and the pick is kept
+                  (spotifyglass.redesign.player.visAmp, .vis9, .vis11).
+                  What moves is Core Animation at 15 to 30 frames a second, and stops when the song is paused,
+                  the player hidden, opening, closing or under a sheet that dims it, the phone hot, or with Low Power Mode or Reduce Motion. While a style shows, the
                   field, the clip and the visualizer under it stop, the cover does not fly between the bar and the player, and the lyrics page fades in and out in place (PlayerLyrics.x). Until
                   another style than Standard is in effect no hook of PlayerSkin.x is installed
                   App looks (AppLook.h lists their files), picked on the Appearance page and read at launch: Home, Library, the
@@ -1473,7 +1528,7 @@ Redesigned:
                   its hooks install and Home is as before it): at the trailing edge a glass pill of the filter (a menu that
                   drives Spotify's own chips, with the device picker and the top shelf's Show all) and the avatar, on a Friday
                   a thin ring of pinks and purples round that pill (one turn of 3 s as Home first shows in a launch or after half an
-                  hour out of the app, then at rest; no turn under Reduce Motion or in Low Power Mode;
+                  hour out of the app, then at rest; without end with Keep the Friday ring turning on; no turn under Reduce Motion or in Low Power Mode;
                   going and coming back with the pill as the title row scrolls), Top picks
                   (the first shelf, or the one Cards from names, found in Spotify's feed model before its cells are
                   built, moved above the shortcuts and drawn as large cards in their covers' colors with no heading
@@ -1506,19 +1561,38 @@ Redesigned:
                   alpha, since glass under a layer brought back from opacity 0 is not drawn again. The Library's and the
                   playlist's dock (Kit/SGRSearchDock.m) hides the field's glass the same way. The results'
                   section headings have the 22 pt of the other pages, and "More releases" the page's margin (SearchResults.x).
+                  The covers of the recents, the page typed into and the results page have the Kit's continuous corners, a
+                  row's at the thumbnail radius and a carousel card's at the release cover's, and an artist's stays a
+                  circle (SearchCovers.x). An album's row is sized only after its cell's one layout pass, so it gets its
+                  corner on a repeated pass, a couple of frames after its placeholder shows. A cell without a cover (a heading, an
+                  episode) is looked through once a second at most, not on each layout pass.
                   The results page takes the color of its top result (SearchResultColor.x): a wash 480pt tall, the color the
                   first row's cover gives on Home's palette call, fading to clear at the top of the results list, crossfading
-                  as the query or a filter changes item 0 and kept while that row is scrolled off. The first result is a
-                  card there and on the page typed into (SearchTopCard.x): Spotify's own row stays, with its buttons and its
-                  tap, its cell grown, a fill in the cover's color behind it, the cover larger and the title and the line
-                  under it drawn larger. With Animated covers on Home and Search on, the card's cover moves once when
-                  nobody has typed or scrolled for a second, if it shows an album or a song of one
+                  as the query or a filter changes item 0 and kept while that row is scrolled off. The first result is
+                  large there and on the page typed into (SearchTopCard.x), which takes the cover's color too: the cover at
+                  120 pt (an artist's round) read at 640 px (while typing once the first result has stayed 0.4 s, since Spotify
+                  answers nearly every key, and not in Low Data Mode), the title and the line under it beside it, under them a white Play
+                  button (Pause while it is what plays) with the row's ⋯ and add buttons on glass, their bottoms level with
+                  the cover's, and a line across the page under it all. An artist's Follow, which only the results page's
+                  rows have, is the circle of the artist's page, a check or a plus. A tap on the cover or the text is a tap on Spotify's row: a song starts, as
+                  in Spotify itself, and anything else opens its page. A press held on a result with a ⋯ opens that
+                  menu, which lights no card behind the ⋯ here. Spotify's swipe to the queue is off on the card, whose
+                  moved parts it cannot slide. Spotify's own row stays and does the rest, its buttons and VoiceOver
+                  actions: its cell grown, its cover scaled and its buttons moved by transforms.
+                  That row is one element to VoiceOver and hides its buttons, so the cell lists the result, Play, Follow, add
+                  and ⋯ itself while the card is on it. Play starts a song
+                  the way a tap on its row does, anything else from its own address; a result that cannot play has no
+                  Play button. An Encore stack passes no touches to a
+                  view that is not its own, so the mod's views go in the plain view under it. With Animated covers on Home
+                  and Search on, the cover moves once when nobody has typed or scrolled for a second, if it shows an album or
+                  a song of one
                   (SearchResultAlbum.swift). No other row does or is looked up: a list is scanned in seconds, and one that
-                  moves draws the eye from the best match. A taller row (an episode) and the pages of one filter keep
-                  Spotify's rows. While typing, Spotify's first suggestion that goes on from the text completes it in gray
+                  moves draws the eye from the best match. A playlist's row on the results page has a name
+                  of its own (PlaylistRowSearchComplex) and is large too. A taller row (an episode) and the pages of one
+                  filter keep Spotify's rows. While typing, Spotify's first suggestion that goes on from the text completes it in gray
                   after the caret, with an arrow that takes it, and the other suggestions are one row of glass pills in
                   place of a row each (SearchCompletion.x); a pill's tap is its row's. Left-to-right fields only for the
-                  gray text. On an iPad the card is as wide as the rows under it. The switches "Top result's color", "Top result card" and "Search completion" (on until
+                  gray text. On an iPad the large result keeps to the column of the rows under it. The switches "Top result's color", "Top result card" and "Search completion" (on until
                   switched off, read at launch) sit on the Search page of Mod Settings
     Profile/      below iOS 26, the lists a profile opens (Followers, Following, playlists): UIKit's bar with the back
                   button on a glass circle, the title on a glass capsule and Spotify's dark blur behind the bar hidden
@@ -1544,7 +1618,8 @@ Redesigned:
                   and the curation pills collapsed on iOS 26 and later (Glass playlist chips keeps them), and the track
                   rows on the field with a hairline between them (Playlist.h lists its files). Below iOS 26 the curation row retains Spotify's layout
                   and uses Legacy Glass. Sort and Mix, the two of those pills the ⋯ menu does not already offer,
-                  are put on that menu's own sheet instead, above Spotify's rows, and fire Spotify's own buttons.
+                  are put on that menu's own sheet instead, above Spotify's rows, and fire Spotify's own buttons. So is
+                  Spotify 9.2.10's Select where the pills are collapsed; it is checked while Select mode is on, and ends it.
                   Glass playlist chips (the Library page of Mod Settings from iOS 26, `spotifyglass.redesign.playlist.glassChips`,
                   off until switched on, read at launch) puts Liked Songs' genres on Liquid Glass, padded as the
                   library's filter chips are, and keeps a playlist's row of Add, Mix, Video and Edit, on glass too
@@ -1552,6 +1627,11 @@ Redesigned:
                   that clears it and "Make this a playlist" are glass. Picking or clearing, the picked genre slides to
                   its place on one spring with the button riding after it, and a cleared one fades from green to glass.
                   Right to left, the genres' widths, places and motion stay Spotify's.
+                  In a playlist's Select mode (PlaylistSelect.x, Spotify 9.2.10) a picked row has its tick and no grey, the
+                  Select chip is in the accent color, and the tiles over the tab bar go down with the now playing bar. From
+                  iOS 26 those tiles, a mix transition's button and the Edit page's buttons are glass only with Glass playlist
+                  chips on; below it they always are. The Sort chip is left out where the header has a Sort (PlaylistSortChip.x), not right to left. A row of
+                  a mixed playlist keeps Spotify's own height and has no hairline (PlaylistRows.x).
                   Glass add buttons (the same page, from iOS 26, `spotifyglass.redesign.playlist.glassAddButtons`, off until
                   switched on, read at launch) puts the square of a playlist's Add songs row (PlaylistAddSongs.x) and of
                   Local Files' Import row (Album/AlbumLocalRows.m) on Liquid Glass, with a cover's corners.
@@ -2509,6 +2589,18 @@ loopback without a CORS preflight the server never grants (`curl -H 'X-Phone-Dri
 carry FLEX; `make release` and the release workflow's build leave it out, and it starts only when FLEX is
 there.
 
+Such a build also logs, each time the app leaves the front and comes back, the gesture recognizers that are not at
+rest (`gestures as the app leaves: ...`): class, state, the phase of UIKit's node under it and what it waits for, and
+whether a system menu is open. For a screen that takes no taps: iOS 27's own report of a recognizer that holds the
+others back names it only as `<private>`. A menu that is open when the phone locks is still open afterwards, in any
+app, and `_UIHomeAffordanceGateGestureRecognizer` at phase 1 on the way back is iOS's and does no harm by itself.
+
+It logs what iOS says of the first 40 changes of the volume in a launch (`volume: change ...`), to learn whether a press of
+a hardware button can be told from a change of the route. Each line has iOS's reason (iOS 27 knows `ExplicitVolumeChange`,
+`RouteChange`, `CategoryChange` and `VolumeLimitChange`), the category, the volume, the type of the port that plays, never a
+device's name, and the reason and age of the last route change. iOS sends this only to an app that asks for it, and never in
+the simulator, where the log says `observer_unavailable`.
+
 `scripts/phone.py` is the client. For the phone it uses the iproxy that is running on 127.0.0.1:8085, or starts one and
 leaves it running. A simulator is driven by its own port, `PHONE_PORT=8086` (`scripts/sim-build.sh`): for any port but 8085
 no tunnel to the phone is opened, and a command stops when no simulator answers there.
@@ -2647,7 +2739,14 @@ each weight taken as the nearest face in those files, the default coming back wh
 from the files and never by name, since a file can carry a name of Spotify's (its old Circular), a name iOS has, or none.
 A file with a name of Spotify's is not registered with iOS: Spotify registers its own later and ends the app when the name is taken.
 `harness/fonts/check.sh` runs the hooks on such files. A long press on the family's tile offers Delete (`SGModRow.canDelete`). The note under the card says what a file must be. An import from before families (one file under
-spotifyglass.font.file) moves to spotifyglass.font.files and the family name on first use. Then come the App icon, a strip of the icons the IPA carries that scrolls sideways, each over its name (`SGModRow.iconPictures`), which applies at once, and AI badges. Everything else on the page applies after a restart. Redesigned UI, the main page's
+spotifyglass.font.file) moves to spotifyglass.font.files and the family name on first use. Then come the App icon, a strip of the icons the IPA carries that scrolls sideways, each over its name (`SGModRow.iconPictures`), which applies at once, and AI badges. Everything else above the last section applies after a restart.
+
+The last section, Motion, is for those who want back what speed changes made calmer. Its switches are off until switched on and apply at once (`SGMotionRow`, Settings/SGMotion.h): Keep long titles scrolling (`spotifyglass.motion.titles`: without end and
+while the song is paused, each line in its own time, in place of two turns and a rest), Keep the rainbow turning (`spotifyglass.motion.rainbow`: round Redesigned UI's switch, in place of one turn) and Keep moving in Low Power Mode (`spotifyglass.motion.lowPower`:
+long titles, the rainbow and the ring of a waiting download). The redesign has two more of the kind on their own pages: Smoother color motion under Background on Player, shown while the background is Colors (`spotifyglass.redesign.player.smoothColors`: 30 frames a second in
+place of 20) and Keep the Friday ring turning on Home (`spotifyglass.redesign.home.fridayRing`). Reduce Motion stops them all, and what lies under the open player stands still whatever they say. A speed change that can be seen gets such a switch.
+
+Redesigned UI, the main page's
 first row, is the one switch between the two looks (see Layers): it glows (Settings/SGGlowSwitch), its ⓘ says what
 it changes, and flipping it counts in the restart bar. The pages show only what the stored look has: a page opened
 after flipping the switch already shows what the restart will bring, and the main page swaps one look's
@@ -2707,7 +2806,20 @@ the next fades in. The line obeys Spotify's own switch for lyrics in the player,
 Spotify draws the switch as a chip over the title ("Hide lyrics") and as a row of the ⋯ sheet ("Lyrics • On", item 29, or 28 while off). The
 redesign forces the chip's flag off and the row's and the stored state's on, and the ⋯ menu has the row as Lyrics Line, over Lyrics Source, a
 pick passed on to Spotify's row; with the Lyrics line setting off the row stays under More; harness/player's `switch`, harness/system-menu's `lyrics`),
-Streaming quality (off by default, PlayerQuality.x: Low, Normal, High, Very High or Lossless between the two times, from `-[SPTPlaybackQuality bitrateLevelToString:]` of the player state; nothing for other values, on the AI DJ's player, or while Lossless files is on; harness/player-quality/),
+Streaming quality (off by default, PlayerQuality.x: Low, Normal, High, Very High or Lossless between the two times, from `-[SPTPlaybackQuality bitrateLevelToString:]` of the player state; nothing for other values, on the AI DJ's player, or while Lossless files is on. A tap opens a menu, PlayerQualityMenu.x: Spotify's levels for the connection in use, Wi-Fi or cellular, the stored one
+ticked, and Quality Settings, which opens Spotify's page (`spotify:settings:quality`). A pick is stored as that page stores it, through SGSpotifyPreferences on its queue
+(`audioPlayBitrateNonMetered` on Wi-Fi, `audioPlayBitrate` on cellular: 0 automatic, 1 low, 2 normal, 3 high, 4 very high; 5 is taken for lossless), and counts for each song loaded from then on. From the pick until one is, the chip
+names the level to come ("Next: High"), or keeps the one playing where that, or the button to the next chorus beside it, does not fit; then it shows what Spotify reports. A level above the one playing starts at once:
+no call that loads the song playing again was found that the app can reach in Spotify's core, so the song goes in front of the listener's queue, the player skips to that entry and seeks to where it was
+(PlayerReplay.m over Shared/Player/SGReplay.m; harness/replay). Album or playlist, shuffled order, repeat and queue stay as they are (9.1.90 and 9.2.10, seen with a silent local file). The seek waits for the state that has the entry playing: sent right behind the skip it came first on 9.1.90, and the song began at 0. Spotify answers a queue write before its queue is the new one; a skip at that
+point used up the listener's own first queued song, so the skip waits for the queue report that has the entry in front. A refused step takes the entry out and leaves the level for the next song. It is not done with under 15 s left, for episodes, videos, downloaded and local files, with the DJs, in a Jam,
+on another device, offline, with a sleep timer for a song's end, or where the state's restrictions forbid the skip, the queue or the seek; in a pause it waits until the song goes on. It is another play to Spotify, which can list the song twice in its recent plays;
+Listening stats keep one. Previous goes to the song's first entry before the song before it. A lower level waits for the next song. A song that is downloaded, or cached at
+a bitrate no lower than the one picked, keeps its file (9.2.10: 0x109f891e0, 0x1099b50e8; the level is asked for through a getter as the file is chosen, 0x109f2cd1c, not kept with the queue). While `playback-settings.use_playback_settings_audio_quality` is on, the core takes the Wi-Fi level
+from the account's Playback Settings and ignores the preference; Spoof Premium keeps it and the page's own flag off, as for crossfade and gapless (AdBlock/Premium.m). Without Spoof Premium such an account's picks on Wi-Fi are not heard.
+Very High is there when the account's `audio-quality` is 1 or more, which is what the page locks it by (2 adds Lossless there); Spoof Premium leaves that attribute alone. Lossless is
+left to the page, which asks about it first. With Data Saver on, Spotify lowers the cellular level itself and the page greys it out, so the menu has only the page then, and also
+while Spotify plays on another device. The chip is touched 44 points high, but the bar above keeps its own touches, and the play button below all but the 10 points under the chip; the log says who got each touch on the chip or within 16 points of it, and when the menu opens; harness/player-quality/),
 Show choruses (on by default, PlayerChorus.h lists its files: each chorus still ahead as a soft lighter stretch in the progress bar, and "Chorus" with two chevrons between the times, which goes to the next one and is gone once the last has begun; portrait, landscape, the AI DJ's player and the player styles; only for a song whose loaded lyrics name their parts, as Apple Music's TTML does (SGLyricsChoruses in Shared/Lyrics/LyricsChorus.m, kept with the lines as `c`), so nothing is asked for or guessed, and lyrics saved before this have none until they are fetched again; a light tap as the scrubber passes a chorus's start; the native look has none of it),
 and Mini player: Minimize on scroll (the tab bar's), Device button when minimized (the now playing bar keeps
 Spotify's device button in that minimized row, off by default), Compact mini player, Next button and Artwork shape, and
@@ -2805,7 +2917,8 @@ there with an app look on or below iOS 26. Checked against harness/tabbar (`colo
 On an iPhone Duo, Spotify 9.2.10 uses a `UITabBarController` with UIKit's own bar, which stands at the side of the screen, or at its
 foot with the phone open and upright. There `Navbar/TabBarSystem.x` puts the same choices into the controller's tabs, and TabBar.x draws
 nothing. The tab apart is UIKit's prominent tab, so there is room for one, Create unless Split tabs has another. The page leaves out
-Minimize and Fade under the bar, and app looks do not draw this bar. Three things UIKit does there (iOS 27.1): it shows a tab marked
+Minimize and Fade under the bar, and app looks do not draw this bar. With Apple's tab bar on, another iPhone has the same bar at its foot
+(harness/tabbar's `caller-text-check.c` tests how the one question is told from the others). Three things UIKit does there (iOS 27.1): it shows a tab marked
 hidden all the same, so a hidden one is left out of the list; it takes up a new order at the side only at the change after, so one tab
 goes out first; and it draws the names white or black from the style of the view that holds the buttons, whatever their color is.
 `appleTable` in TabBar.x holds the list, keyed by the name of the Encore glyph Spotify gave the tab (not by the tab's title, so it works in every language); to cover another tab, add its glyph's name there. Glyph names are the class methods of Spotify's `SPTEncoreIcon` (`home`, `search`, `collection`, `plus`, `spotifyLogo`), which the Add a tab sheet lists as its Encore icons. Checked

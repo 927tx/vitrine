@@ -10,7 +10,7 @@
 //     OtherDevices.m         that list asked for
 //     SGPlacesChart.m        the chart of those places, SGBarsChart.m the bars, SGChart.m what both share
 //     ListeningStatsPage.m   the page, and the export picked and imported
-//     SGPeriodPage.m         a period's page, SGOnePage.m a song's, artist's or album's, StatsPages.m what they share
+//     SGPeriodPage.m         a period's page, SGOnePage.m a song's, artist's or album's, SGRecentPage.m every play, StatsPages.m what they share
 //     StatsMenu.x            that last page from Spotify's own ⋯ menus
 //
 // Nothing leaves the phone: the log is a file in Application Support, out of the settings backup, and so is what is kept
@@ -38,6 +38,9 @@ void SGListeningAskOthers(dispatch_block_t changed);
 SGPlayLog *SGListeningLog(void);
 // The song playing counts from here on, as if it began now.
 void SGListeningForgetPlay(void);
+// The mod started the song playing once more at that time, in seconds since 1970 (Redesigned/Player/PlayerReplay.m). It stays one play here, and the entry Spotify's
+// list gets for the first part is not taken for another device's. Main thread.
+void SGListeningReplayed(int64_t at);
 // Which plays of that log Vitrine DJ chose, for the DJ alone: the address, when the song was left, and the time since its start (SGDJOwnPlays).
 // Erased with it.
 SGPlayLog *SGListeningChosenLog(void);
